@@ -9,6 +9,7 @@ import React, {
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/pdf';
 import workerSrc from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import 'pdfjs-dist/web/pdf_viewer.css';
 import { Rnd } from 'react-rnd';
 import { saveAs } from 'file-saver';
 import { safeUUID } from '../../lib/safeUuid';
@@ -464,7 +465,9 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
   const [pages, setPages] = useState<PageItem[]>([]);
   const [currentPageId, setCurrentPageId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
   const renderTaskRef = useRef<RenderTaskType | null>(null);
+  const textLayerTaskRef = useRef<{ cancel: () => void } | null>(null);
   const renderRequestIdRef = useRef(0);
 
   const [pageBox, setPageBox] = useState<{ w: number; h: number }>({
@@ -938,7 +941,13 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
 
   // PDF 렌더링
   useEffect(() => {
-    if (!pdfDoc) return;
+    if (!pdfDoc || isOverlayVisible) {
+      textLayerTaskRef.current?.cancel();
+      textLayerTaskRef.current = null;
+      textLayerRef.current?.replaceChildren();
+
+      if (!pdfDoc) return;
+    }
 
     const requestId = ++renderRequestIdRef.current;
 
@@ -956,9 +965,37 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      const textLayerContainer = textLayerRef.current;
+
+      textLayerTaskRef.current?.cancel();
+      textLayerTaskRef.current = null;
+      textLayerContainer?.replaceChildren();
 
       const pg = pages.find(p => p.pageId === currentPageId);
       const pdfPageNo = pg?.pdfPageNo ?? 1;
+
+      // 템플릿 JSON에는 남아 있지만 새 PDF에는 존재하지 않는 페이지는 빈 캔버스로 표시한다. 이전 PDF 페이지가 캔버스에 남아 마지막 페이지가
+      // 반복되어 보이는 것을 막는다. 페이지 복사본은 유효한 pdfPageNo를 그대로 참조하므로 이 분기에 들어오지 않는다.
+      if (pdfPageNo < 1 || pdfPageNo > pdfDoc.numPages) {
+        const drawW = pg?.width || FIXED_W;
+        const drawH = pg?.height || FIXED_H;
+        const dpr = window.devicePixelRatio || 1;
+
+        if (currentPageId) {
+          setPageBox({ w: drawW, h: drawH });
+          setPageBoxByPage(prev => ({
+            ...prev,
+            [currentPageId]: { w: drawW, h: drawH },
+          }));
+        }
+
+        canvas.style.width = `${drawW}px`;
+        canvas.style.height = `${drawH}px`;
+        resetCanvas(canvas, ctx, drawW * dpr, drawH * dpr);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
 
       let page: PDFPageProxy;
 
@@ -1022,6 +1059,36 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
           renderTaskRef.current = null;
         }
       }
+
+      if (
+        requestId !== renderRequestIdRef.current ||
+        !textLayerContainer ||
+        isOverlayVisible
+      ) {
+        return;
+      }
+
+      try {
+        // Canvas에는 PDF를 그리고, 동일한 위치에는 투명 텍스트 레이어를 만든다.
+        // 텍스트 레이어는 원본 PDF 글자의 선택·복사 전용이며 JSON에는 저장하지 않는다.
+        const textContent = await page.getTextContent();
+        if (requestId !== renderRequestIdRef.current) return;
+
+        textLayerContainer.style.setProperty('--scale-factor', String(s));
+        const textLayer = new pdfjsLib.TextLayer({
+          textContentSource: textContent,
+          container: textLayerContainer,
+          viewport,
+        });
+        textLayerTaskRef.current = textLayer;
+        await textLayer.render();
+      } catch (e: any) {
+        if (e?.name !== 'AbortException') {
+          devWarn('[EditorWorkspace] text layer render failed', e);
+        }
+      } finally {
+        textLayerTaskRef.current = null;
+      }
     };
 
     void render();
@@ -1035,8 +1102,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         }
         renderTaskRef.current = null;
       }
+      textLayerTaskRef.current?.cancel();
+      textLayerTaskRef.current = null;
     };
-  }, [pdfDoc, currentPageId]);
+  }, [pdfDoc, currentPageId, isOverlayVisible]);
 
   // 페이지 전환 시 pageBox 동기화 (이미 계산된 값 즉시 반영)
   useEffect(() => {
@@ -1817,9 +1886,12 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     });
   }, [constraints, pages]);
 
-  // ===== shiftBelowAndNext (아래줄+이후 페이지 이동) =====
-
-  const shiftBelowAndNext = (deltaXPct: number, deltaYPct: number) => {
+  // ===== 페이지 경계를 넘는 컴포넌트 이동 =====
+  const moveAcrossPages = (
+    deltaXPct: number,
+    deltaYPct: number,
+    scope: 'belowAndNext' | 'selectedOnly'
+  ) => {
     const items = selectedInPage();
     if (items.length === 0) return;
 
@@ -1866,11 +1938,15 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         const curIdx = pages.findIndex(p => p.pageId === currentPageId);
         const ovIdx = pages.findIndex(p => p.pageId === o.pageId);
 
-        const isOnCurrentAndBelow =
-          o.pageId === currentPageId && o.yPct >= anchorY;
-        const isOnLaterPage = ovIdx > curIdx;
+        const shouldMove =
+          scope === 'belowAndNext'
+            ? (o.pageId === currentPageId && o.yPct >= anchorY) ||
+              ovIdx > curIdx
+            // Shift 선택으로 여러 페이지의 컴포넌트를 선택할 수 있으므로,
+            // 일반 선택 이동은 현재 페이지에 한정하지 않고 전체 선택 항목을 이동한다.
+            : selected.includes(o.uid);
 
-        if (!isOnCurrentAndBelow && !isOnLaterPage) return o;
+        if (!shouldMove) return o;
 
         let x = o.xPct + deltaXPct;
         const maxX = 1 - o.wPct;
@@ -1929,6 +2005,17 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     });
   };
 
+  // Ctrl + 방향키: 선택 기준 아래와 이후 페이지 전체를 이동한다.
+  const shiftBelowAndNext = (deltaXPct: number, deltaYPct: number) => {
+    moveAcrossPages(deltaXPct, deltaYPct, 'belowAndNext');
+  };
+
+  // 일반 방향키: Ctrl 이동과 같은 좌표/페이지 전환 규칙을 쓰되,
+  // 실제 이동 대상은 선택한 컴포넌트로만 한정한다.
+  const moveSelectedAcrossPages = (deltaXPct: number, deltaYPct: number) => {
+    moveAcrossPages(deltaXPct, deltaYPct, 'selectedOnly');
+  };
+
   // ===== 글리프 기반 체크박스 자동 감지 =====
   const autoDetectGlyphCheckboxes = async () => {
     if (!pdfDoc) return;
@@ -1946,18 +2033,39 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     pushUndoSnapshot();
 
     const epsilon = 0.002;
+    const AUTO_CHECKBOX_SCALE = 0.9;
+    const AUTO_CHECKBOX_NUDGE_PCT = 0.00375;
 
     setOverlays(prev => {
       const next = [...prev];
       const existingIds = new Set(next.map(o => o.id));
 
       for (const b of boxes) {
+        const pageId = pages[b.page - 1]?.pageId;
+        if (!pageId) continue;
+
+        const pageSize = getPageSize(pageId);
+        const originalSquareSize = Math.min(b.wPct, b.hPct);
+        const minSize = 14 / Math.min(pageSize.w, pageSize.h);
+        const wPct = Math.min(1, Math.max(minSize, originalSquareSize * AUTO_CHECKBOX_SCALE));
+        const hPct = wPct;
+        const originalCenterX = b.xPct + originalSquareSize / 2;
+        const originalCenterY = b.yPct + originalSquareSize / 2;
+        const xPct = Math.max(
+          0,
+          Math.min(1 - wPct, originalCenterX - wPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
+        );
+        const yPct = Math.max(
+          0,
+          Math.min(1 - hPct, originalCenterY - hPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
+        );
+
         const exists = next.some(
           o =>
-            o.pageId === pages[b.page - 1]?.pageId &&
+            o.pageId === pageId &&
             o.type === 'checkbox' &&
-            Math.abs(o.xPct - b.xPct) < epsilon &&
-            Math.abs(o.yPct - b.yPct) < epsilon
+            Math.abs(o.xPct - xPct) < epsilon &&
+            Math.abs(o.yPct - yPct) < epsilon
         );
 
         if (exists) continue;
@@ -1969,29 +2077,16 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         }
         existingIds.add(newId);
 
-        const cx = b.xPct + b.wPct / 2;
-        const cy = b.yPct + b.hPct / 2;
-
-        let adjX = 0;
-        let adjY = 0;
-        if (b.hPct < 0.015) {
-          adjX = -0.003;
-          adjY = -0.0035;
-        }
-
-        const x = Math.max(0, Math.min(1 - b.wPct, cx - b.wPct / 2 + adjX));
-        const y = Math.max(0, Math.min(1 - b.hPct, cy - b.hPct / 2 + adjY));
-
         next.push({
           uid: `checkbox-${Date.now()}-${Math.random()}`,
           id: newId,
           title: newId,
           type: 'checkbox',
-          pageId: pages[b.page - 1].pageId,
-          xPct: x,
-          yPct: y,
-          wPct: b.wPct,
-          hPct: b.hPct,
+          pageId,
+          xPct,
+          yPct,
+          wPct,
+          hPct,
           value: 'n',
         });
       }
@@ -2259,6 +2354,25 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       const hasShift = e.shiftKey;
       const hasAlt = e.altKey;
 
+      // 오버레이를 숨긴 뒤 선택한 PDF 원문은 컴포넌트 단축키(Ctrl+C)가
+      // 가로채지 않도록 브라우저의 기본 복사 동작으로 넘긴다.
+      const pdfTextLayer = textLayerRef.current;
+      const nativeSelection = window.getSelection();
+      const hasPdfTextSelection =
+        !isOverlayVisible &&
+        !!pdfTextLayer &&
+        !!nativeSelection &&
+        !nativeSelection.isCollapsed &&
+        Array.from({ length: nativeSelection.rangeCount }).some((_, index) =>
+          pdfTextLayer.contains(
+            nativeSelection.getRangeAt(index).commonAncestorContainer
+          )
+        );
+
+      if (hasPdfTextSelection && hasCtrl && e.key.toLowerCase() === 'c') {
+        return;
+      }
+
       const inPage = overlays.filter(o => o.pageId === currentPageId);
 
       const selectedInCurrentPage = inPage.filter(o =>
@@ -2410,8 +2524,8 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         return;
       }
 
-      // Delete
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      // 컴포넌트 삭제는 Delete 키로만 수행한다.
+      if (e.key === 'Delete') {
         if (selected.length === 0) return;
 
         const deletedIds = overlays
@@ -2458,27 +2572,14 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
 
         pushUndoSnapshot();
 
-        setOverlays(prev =>
-          prev.map(o => {
-            if (o.pageId !== currentPageId || !selected.includes(o.uid))
-              return o;
+        let dx = 0;
+        let dy = 0;
+        if (e.key === 'ArrowLeft') dx = -step;
+        if (e.key === 'ArrowRight') dx = step;
+        if (e.key === 'ArrowUp') dy = -step;
+        if (e.key === 'ArrowDown') dy = step;
 
-            let x = o.xPct;
-            let y = o.yPct;
-
-            if (e.key === 'ArrowLeft') x -= step;
-            if (e.key === 'ArrowRight') x += step;
-            if (e.key === 'ArrowUp') y -= step;
-            if (e.key === 'ArrowDown') y += step;
-
-            const maxX = 1 - o.wPct;
-            const maxY = 1 - o.hPct;
-            x = Math.max(0, Math.min(maxX, x));
-            y = Math.max(0, Math.min(maxY, y));
-
-            return { ...o, xPct: x, yPct: y };
-          })
-        );
+        moveSelectedAcrossPages(dx, dy);
 
         e.preventDefault();
         return;
@@ -2509,7 +2610,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, overlays, currentPageId]);
+  }, [selected, overlays, currentPageId, isOverlayVisible]);
 
   // ===== 정렬 / 분배 / 크기조정 =====
 
@@ -3054,7 +3155,9 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       {pdfDoc ? (
         <div
           onContextMenu={e => {
-            // 컴포넌트 핸들러는 이벤트 전파를 막으므로, PDF/캔버스의 빈 영역 클릭만 여기까지 전달된다.
+            // 오버레이 편집 중에는 PDF 빈 영역의 기본 메뉴를 막는다. 오버레이를
+            // 숨긴 텍스트 선택 모드에서는 기본 우클릭 '복사' 메뉴를 그대로 쓴다.
+            if (!isOverlayVisible) return;
             e.preventDefault();
           }}
           style={{
@@ -3077,6 +3180,21 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
             }}
           />
 
+          {/* 원본 PDF 텍스트 선택·복사용 레이어. 오버레이 숨김 상태에서만 마우스 이벤트를 받는다. */}
+          <div
+            ref={textLayerRef}
+            className="textLayer"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 1,
+              borderRadius: 8,
+              pointerEvents: isOverlayVisible ? 'none' : 'auto',
+              userSelect: isOverlayVisible ? 'none' : 'text',
+              cursor: isOverlayVisible ? 'default' : 'text',
+            }}
+          />
+
           {/* 오버레이 */}
           <div
             ref={innerRef}
@@ -3086,6 +3204,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
               top: 0,
               width: pageBox.w,
               height: pageBox.h,
+              zIndex: 2,
+              // 오버레이를 숨긴 상태에서는 텍스트 레이어가 마우스 드래그를 받아
+              // PDF 원문을 선택·복사할 수 있다.
+              pointerEvents: isOverlayVisible ? 'auto' : 'none',
             }}
             onMouseDown={onInnerMouseDown}
             onMouseMove={onInnerMouseMove}

@@ -1,6 +1,6 @@
 /**
- * In-memory room state store for sync (movePage / setForm).
- * Room별로 broadcast된 movePage·setForm의 최종 상태를 저장하고,
+ * In-memory room state store for sync (movePage / setForm / changeInspector).
+ * Room별로 broadcast된 movePage·setForm·changeInspector의 최종 상태를 저장하고,
  * 새로 입장한 클라이언트에게만 roomState 메시지로 전달할 때 사용한다.
  * 기존 릴레이/브로드캐스트 로직에는 관여하지 않는다.
  */
@@ -9,14 +9,24 @@ import { logger } from './logger.js';
 /**
  * @type {Map<string, {
  *   lastPage?: number,
+ *   inputAuthority?: { fromUserId: string, fromUserName?: string, toUserId: string, toUserName?: string, changedAt?: string, version: number },
  *   formValuesByKey: Record<string, { formId: string, page: number, value: string, type?: string|null, raw?: any }>,
  *   drawingByPage: Record<number, any[]>
  * }>}
  */
 const roomStateByRoom = new Map();
 
+function getOrCreateRoomState(roomId) {
+    let state = roomStateByRoom.get(roomId);
+    if (!state) {
+        state = { formValuesByKey: {}, drawingByPage: {} };
+        roomStateByRoom.set(roomId, state);
+    }
+    return state;
+}
+
 /**
- * broadcast 메시지가 movePage 또는 setForm일 때 해당 Room 상태를 갱신한다.
+ * broadcast 메시지가 movePage, setForm 또는 changeInspector일 때 해당 Room 상태를 갱신한다.
  * @param {string} roomId
  * @param {object} data - 파싱된 broadcast 메시지 (data.type === 'broadcast', data.value.event)
  */
@@ -28,15 +38,39 @@ export function updateRoomState(roomId, data) {
     if (event === 'movePage') {
         const page = data.value.page != null ? Number(data.value.page) : undefined;
         if (page == null || Number.isNaN(page)) return;
-        let state = roomStateByRoom.get(roomId);
-        if (!state) {
-            state = { formValuesByKey: {}, drawingByPage: {} };
-            roomStateByRoom.set(roomId, state);
-        }
+        const state = getOrCreateRoomState(roomId);
         state.lastPage = page;
         logger.debug('roomState.updated.movePage', { roomId, page });
         return;
     }
+
+    // changeInspector: 현재 입력권한자를 저장한다. 역할(점검자/확인자/입회자) 자체는 변경하지 않는다.
+    if (event === 'changeInspector') {
+        const fromUserId = String(data.value.fromUserId ?? '').trim();
+        const toUserId = String(data.value.toUserId ?? '').trim();
+        if (!fromUserId || !toUserId) {
+            logger.warn('roomState.changeInspector.invalid_payload', { roomId, fromUserId, toUserId });
+            return;
+        }
+
+        const state = getOrCreateRoomState(roomId);
+        state.inputAuthority = {
+            fromUserId,
+            fromUserName: data.value.fromUserName ?? '',
+            toUserId,
+            toUserName: data.value.toUserName ?? '',
+            changedAt: data.value.changedAt ?? new Date().toISOString(),
+            version: (state.inputAuthority?.version ?? 0) + 1,
+        };
+        logger.info('roomState.updated.inputAuthority', {
+            roomId,
+            fromUserId,
+            toUserId,
+            version: state.inputAuthority.version,
+        });
+        return;
+    }
+
     // setForm: 폼 컨트롤별 값 저장 (formId+page를 키로, raw는 전체 payload 전달용)
     if (event === 'setForm') {
         const formId = data.value.formId;
@@ -44,11 +78,7 @@ export function updateRoomState(roomId, data) {
         const page = data.value.page != null ? Number(data.value.page) : 1;
         const ctrlType = data.value.type != null ? String(data.value.type) : null;
         if (!formId) return;
-        let state = roomStateByRoom.get(roomId);
-        if (!state) {
-            state = { formValuesByKey: {}, drawingByPage: {} };
-            roomStateByRoom.set(roomId, state);
-        }
+        const state = getOrCreateRoomState(roomId);
 
         if (String(ctrlType || '').toLowerCase() === 'drawing' || String(formId).toLowerCase() === 'drawing') {
             // value는 string(json) 또는 object일 수 있음
@@ -129,7 +159,7 @@ export function updateRoomState(roomId, data) {
 /**
  * Room의 저장된 상태를 새 접속자에게 보낼 수 있는 형태로 반환한다.
  * @param {string} roomId
- * @returns {{ roomId: string, lastPage?: number, formValues: Array<{ formId: string, page: number, value: string, type?: string|null, raw?: any }> } | null}
+ * @returns {{ roomId: string, lastPage?: number, inputAuthority?: object, formValues: Array<{ formId: string, page: number, value: string, type?: string|null, raw?: any }> } | null}
  */
 export function getRoomState(roomId) {
     const state = roomStateByRoom.get(roomId);
@@ -153,13 +183,14 @@ export function getRoomState(roomId) {
         }
     }
 
-    if (state.lastPage == null && formValues.length === 0) return null;
+    if (state.lastPage == null && formValues.length === 0 && !state.inputAuthority) return null;
 
     const payload = {
         roomId,
         formValues,
     };
     if (state.lastPage != null) payload.lastPage = state.lastPage;
+    if (state.inputAuthority) payload.inputAuthority = state.inputAuthority;
     return payload;
 }
 

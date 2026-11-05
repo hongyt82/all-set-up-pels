@@ -196,7 +196,7 @@ function handleDefault(data, ws, roomId) {
 
 /**
  * Room 내 메시지 릴레이: targetClientId가 있으면 해당 클라이언트에만 전송,
- * 없으면 Room 전체에 브로드캐스트(발신자 제외). broadcast 타입의 movePage/setForm은
+ * 없으면 Room 전체에 브로드캐스트(발신자 제외). broadcast 타입의 movePage/setForm/changeInspector는
  * updateRoomState로 저장하여 신규 입장자 roomState 초기화에 사용한다.
  * @param {object} data - 전달할 메시지 객체
  * @param {WebSocket} ws - 발신 클라이언트 (브로드캐스트 시 제외)
@@ -236,10 +236,14 @@ function relayToRoom(data, ws, roomId) {
     sendToClient(targetClientId, data);
   } else {
     broadcastToRoom(rid, data, ws);
-    // Room 상태 저장: movePage/setForm만 저장 (신규 입장자 초기 동기화용). 기존 릴레이에는 영향 없음.
+    // Room 상태 저장: movePage/setForm/changeInspector를 저장 (신규 입장자 초기 동기화용). 기존 릴레이에는 영향 없음.
     if (
       data?.type === 'broadcast' &&
-      (data?.value?.event === 'movePage' || data?.value?.event === 'setForm')
+      (
+        data?.value?.event === 'movePage' ||
+        data?.value?.event === 'setForm' ||
+        data?.value?.event === 'changeInspector'
+      )
     ) {
       updateRoomState(rid, data);
     }

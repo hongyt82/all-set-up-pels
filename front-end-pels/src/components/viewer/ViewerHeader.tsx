@@ -17,6 +17,8 @@ interface ViewerHeaderProps {
   onPickPdf?: (file: File) => void;
   onPickJson?: (file: File) => void;
   onSaveJsonWithValues?: () => void;
+  onSave?: () => void;
+  isSaving?: boolean;
   onSavePdf?: () => void;
   onPickConstraintJson?: (file: File) => void;
   hasDialog?: boolean;
@@ -41,6 +43,8 @@ export function ViewerHeader({
   onPickPdf,
   onPickJson,
   onSaveJsonWithValues,
+  onSave,
+  isSaving = false,
   onSavePdf,
   onPickConstraintJson,
   hasDialog = false,
@@ -219,7 +223,23 @@ export function ViewerHeader({
 
           <div className="w-px h-6 bg-white/20 mx-2" />
 
-          {!isDbMode && !hideValueJsonSave && (
+          {/* PELS 웹 뷰어에서는 수행기록/값 JSON 저장 기능을 노출하지 않는다.
+          {isDbMode ? (
+            <Button
+              onClick={onSave}
+              variant="ghost"
+              size="sm"
+              className={`text-xs px-3 py-1 rounded-lg ${
+                hasPdf && !isSaving
+                  ? 'bg-emerald-600/80 hover:bg-emerald-500'
+                  : 'bg-white/10 opacity-40 cursor-not-allowed'
+              }`}
+              disabled={!hasPdf || isSaving}
+              title="수행기록 저장"
+            >
+              {isSaving ? '저장 중...' : '저장'}
+            </Button>
+          ) : !hideValueJsonSave ? (
             <Button
               onClick={onSaveJsonWithValues}
               variant="ghost"
@@ -234,7 +254,7 @@ export function ViewerHeader({
             >
               값 JSON
             </Button>
-          )}
+          ) : null} */}
           {/*버튼 주석처리 - PDF 저장*/}
           {!hidePdfSave && (
             <Button

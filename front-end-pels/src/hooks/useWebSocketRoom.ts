@@ -195,6 +195,26 @@ export function useWebSocketRoom(opts: UseWebSocketRoomOptions) {
     [safeSend, roomId]
   );
 
+  /** 폼 컴포넌트의 변경값을 같은 방의 다른 참여자에게 전파한다. */
+  const sendSetForm = useCallback(
+    (formId: string, value: string, page: number, ctrlType?: string) => {
+      if (!formId || !Number.isFinite(page) || page <= 0) return false;
+
+      return safeSend({
+        roomId,
+        type: 'broadcast',
+        value: {
+          event: 'setForm',
+          formId,
+          value,
+          page,
+          ...(ctrlType ? { type: ctrlType } : {}),
+        },
+      });
+    },
+    [safeSend, roomId]
+  );
+
   type SendChatOptions = {
     targetClientId?: string;
     createdAt?: string;
@@ -420,6 +440,7 @@ export function useWebSocketRoom(opts: UseWebSocketRoomOptions) {
   return {
     isOpen,
     sendMovePage,
+    sendSetForm,
     sendChat,
     requestClientList,
     close,

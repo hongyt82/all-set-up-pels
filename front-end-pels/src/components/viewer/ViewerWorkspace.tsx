@@ -60,6 +60,10 @@ export interface ViewerWorkspaceProps {
 
   onOverlaysChange?: (page: number, items: OverlayItem[]) => void;
   onOverlaysByPageChange?: (items: Record<number, OverlayItem[]>) => void;
+  /** 사용자가 직접 수정한 폼 값. 원격 수신값은 이 콜백으로 다시 보내지 않는다. */
+  onLocalFormChanges?: (
+    changes: Array<{ formId: string; value: string; page: number; type?: string }>
+  ) => void;
 
   onDialogInfoChange?: (info: {
     hasDialog: boolean;
@@ -157,6 +161,7 @@ export const ViewerWorkspace = forwardRef<
     attachmentsByPage,
     onPageInfoChange,
     onOverlaysChange,
+    onLocalFormChanges,
     currentPage: externalPage,
   } = props;
 
@@ -187,6 +192,9 @@ export const ViewerWorkspace = forwardRef<
   const pendingAllPagesSyncRef = useRef<Record<number, OverlayItem[]> | null>(
     null
   );
+  const pendingLocalFormChangesRef = useRef<
+    Map<string, { formId: string; value: string; page: number; type?: string }>
+  >(new Map());
 
   // treelist id → overlay id[] 매핑
   const treelistToOverlayIdsRef = useRef<Map<string, string[]>>(new Map());
@@ -850,11 +858,50 @@ export const ViewerWorkspace = forwardRef<
     pendingSyncRef.current = null;
   }, [overlays, currentPage, onOverlaysChange]);
 
+  // 로컬 입력으로 변경된 값만 WebSocket 송신 대상으로 전달한다.
+  // 상위 props에서 내려온 원격 변경은 이 큐를 거치지 않아 재전송되지 않는다.
+  useEffect(() => {
+    const pending = pendingLocalFormChangesRef.current;
+    if (pending.size === 0) return;
+
+    const changes = Array.from(pending.values());
+    pending.clear();
+    onLocalFormChanges?.(changes);
+  }, [overlays, onLocalFormChanges]);
+
+  const queueLocalFormChanges = (prev: OverlayItem[], next: OverlayItem[]) => {
+    const beforeByUid = new Map(prev.map(item => [item.uid, item]));
+
+    next.forEach(item => {
+      const before = beforeByUid.get(item.uid);
+      if (!before || String(before.value ?? '') === String(item.value ?? '')) return;
+
+      const change = {
+        formId: String(item.id),
+        value: String(item.value ?? ''),
+        page: Number(item.page),
+        type: item.type ? String(item.type) : undefined,
+      };
+      pendingLocalFormChangesRef.current.set(`${change.page}:${change.formId}`, change);
+    });
+  };
+
+  const queueLocalFormChangesByPage = (
+    prev: Record<number, OverlayItem[]>,
+    next: Record<number, OverlayItem[]>
+  ) => {
+    const pages = new Set([...Object.keys(prev), ...Object.keys(next)]);
+    pages.forEach(page =>
+      queueLocalFormChanges(prev[Number(page)] ?? [], next[Number(page)] ?? [])
+    );
+  };
+
   const updateOverlaysReadonly = (
     updater: (prev: OverlayItem[]) => OverlayItem[]
   ) => {
     setOverlays(prev => {
       const next = updater(prev);
+      queueLocalFormChanges(prev, next);
       pendingSyncRef.current = next;
       return next;
     });
@@ -1294,36 +1341,206 @@ export const ViewerWorkspace = forwardRef<
     const targetId = calc.targetId ? String(calc.targetId) : '';
     if (ids.length < 2 || !ids[0] || !ids[1] || !targetId) return [];
 
-    const toMinutes = (value: string): number | null => {
-      const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
-      if (!match) return null;
+    type DifferenceFormat =
+      | 'HH:mm'
+      | 'HH:mm:ss'
+      | 'mm:ss'
+      | 'yyyy-MM-dd'
+      | 'yy-MM-dd'
+      | 'yyyy-MM-dd HH:mm'
+      | 'MM-dd';
+    type TimeDifferenceFormat = Extract<
+      DifferenceFormat,
+      'HH:mm' | 'HH:mm:ss' | 'mm:ss'
+    >;
+    type DateDifferenceFormat = Exclude<DifferenceFormat, TimeDifferenceFormat>;
 
-      const hour = Number(match[1]);
-      const minute = Number(match[2]);
-      if (hour > 23 || minute > 59) return null;
-      return hour * 60 + minute;
+    const isDifferenceFormat = (
+      option?: string
+    ): option is DifferenceFormat =>
+      option === 'HH:mm' ||
+      option === 'HH:mm:ss' ||
+      option === 'mm:ss' ||
+      option === 'yyyy-MM-dd' ||
+      option === 'yy-MM-dd' ||
+      option === 'yyyy-MM-dd HH:mm' ||
+      option === 'MM-dd';
+
+    const isTimeDifferenceFormat = (
+      format: DifferenceFormat
+    ): format is TimeDifferenceFormat =>
+      format === 'HH:mm' || format === 'HH:mm:ss' || format === 'mm:ss';
+
+    const createUtcDate = (
+      year: number,
+      month: number,
+      day: number,
+      hour = 0,
+      minute = 0
+    ): Date | null => {
+      const date = new Date(Date.UTC(year, month - 1, day, hour, minute));
+      if (
+        date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day ||
+        date.getUTCHours() !== hour ||
+        date.getUTCMinutes() !== minute
+      ) {
+        return null;
+      }
+      return date;
     };
 
-    const start = toMinutes(
-      findWorkingOverlay(working, page, ids[0])?.value ?? ''
-    );
-    const end = toMinutes(
-      findWorkingOverlay(working, page, ids[1])?.value ?? ''
-    );
+    const toDate = (
+      value: string,
+      format: DateDifferenceFormat
+    ): Date | null => {
+      const raw = value.trim().replace('T', ' ');
+
+      if (format === 'yyyy-MM-dd') {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+        return match
+          ? createUtcDate(Number(match[1]), Number(match[2]), Number(match[3]))
+          : null;
+      }
+
+      if (format === 'yy-MM-dd') {
+        const match = /^(\d{2})-(\d{2})-(\d{2})$/.exec(raw);
+        return match
+          ? createUtcDate(2000 + Number(match[1]), Number(match[2]), Number(match[3]))
+          : null;
+      }
+
+      if (format === 'MM-dd') {
+        const match = /^(\d{2})-(\d{2})$/.exec(raw);
+        // 월/일은 연도가 없으므로 기준 연도(2026)로 해석하고, 종료일이 앞서면 다음 해로 넘긴다.
+        return match ? createUtcDate(2026, Number(match[1]), Number(match[2])) : null;
+      }
+
+      const match = /^(\d{4})-(\d{2})-(\d{2})\s(\d{2}):(\d{2})$/.exec(raw);
+      return match
+        ? createUtcDate(
+            Number(match[1]),
+            Number(match[2]),
+            Number(match[3]),
+            Number(match[4]),
+            Number(match[5])
+          )
+        : null;
+    };
+
+    const toSeconds = (
+      value: string,
+      format: TimeDifferenceFormat
+    ): number | null => {
+      const parts = value
+        .trim()
+        .split(':')
+        .map(part => Number(part));
+
+      if (parts.some(part => !Number.isInteger(part) || part < 0)) {
+        return null;
+      }
+
+      if (format === 'HH:mm') {
+        const [hour, minute] = parts;
+        if (parts.length !== 2 || hour > 23 || minute > 59) return null;
+        return hour * 60 * 60 + minute * 60;
+      }
+
+      if (format === 'HH:mm:ss') {
+        const [hour, minute, second] = parts;
+        if (
+          parts.length !== 3 ||
+          hour > 23 ||
+          minute > 59 ||
+          second > 59
+        ) {
+          return null;
+        }
+        return hour * 60 * 60 + minute * 60 + second;
+      }
+
+      const [minute, second] = parts;
+      if (parts.length !== 2 || minute > 59 || second > 59) return null;
+      return minute * 60 + second;
+    };
+
+    const startOverlay = findWorkingOverlay(working, page, ids[0]);
+    const endOverlay = findWorkingOverlay(working, page, ids[1]);
+    const startFormat = startOverlay?.option;
+    const endFormat = endOverlay?.option;
+
+    // 값 문자열만으로는 12:30이 시분인지 분초인지 알 수 없으므로,
+    // source 컴포넌트의 option이 같을 때만 계산한다.
+    if (!isDifferenceFormat(startFormat) || startFormat !== endFormat) {
+      return [{ targetId, value: '' }];
+    }
+
+    if (!isTimeDifferenceFormat(startFormat)) {
+      const dateFormat = startFormat as DateDifferenceFormat;
+      const startDate = toDate(startOverlay?.value ?? '', dateFormat);
+      const endDate = toDate(endOverlay?.value ?? '', dateFormat);
+      if (!startDate || !endDate) return [{ targetId, value: '' }];
+
+      let differenceMs = endDate.getTime() - startDate.getTime();
+      if (dateFormat === 'MM-dd' && differenceMs < 0) {
+        const endNextYear = createUtcDate(
+          endDate.getUTCFullYear() + 1,
+          endDate.getUTCMonth() + 1,
+          endDate.getUTCDate()
+        );
+        if (!endNextYear) return [{ targetId, value: '' }];
+        differenceMs = endNextYear.getTime() - startDate.getTime();
+      }
+
+      // 연도가 있는 날짜/날짜시간에서 종료값이 더 이르면 경과시간으로 해석할 수 없다.
+      if (differenceMs < 0) return [{ targetId, value: '' }];
+
+      const totalMinutes = Math.floor(differenceMs / (60 * 1000));
+      if (dateFormat === 'yyyy-MM-dd HH:mm') {
+        const days = Math.floor(totalMinutes / (24 * 60));
+        const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+        const minutes = totalMinutes % 60;
+        return [
+          {
+            targetId,
+            value: `${days}일 ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+            constraintValue: String(totalMinutes),
+          },
+        ];
+      }
+
+      const days = Math.floor(differenceMs / (24 * 60 * 60 * 1000));
+      return [{ targetId, value: `${days}일`, constraintValue: String(days) }];
+    }
+
+    const start = toSeconds(startOverlay?.value ?? '', startFormat);
+    const end = toSeconds(endOverlay?.value ?? '', startFormat);
     if (start == null || end == null) return [{ targetId, value: '' }];
 
     let difference = end - start;
-    if (difference < 0) difference += 24 * 60;
+    if (difference < 0) {
+      difference += startFormat === 'mm:ss' ? 60 * 60 : 24 * 60 * 60;
+    }
 
-    const hour = String(Math.floor(difference / 60)).padStart(2, '0');
-    const minute = String(difference % 60).padStart(2, '0');
+    const hour = Math.floor(difference / (60 * 60));
+    const minute = Math.floor((difference % (60 * 60)) / 60);
+    const second = difference % 60;
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const value =
+      startFormat === 'HH:mm'
+        ? `${pad(hour)}:${pad(minute)}`
+        : startFormat === 'HH:mm:ss'
+          ? `${pad(hour)}:${pad(minute)}:${pad(second)}`
+          : `${pad(Math.floor(difference / 60))}:${pad(second)}`;
+
     return [
       {
         targetId,
-        // 화면과 저장값은 기존처럼 HH:mm으로 유지한다.
-        value: `${hour}:${minute}`,
-        // Rule 판정은 Android와 동일하게 총 분값을 사용한다.
-        constraintValue: String(difference),
+        value,
+        // 기존 HH:mm Rule의 비교 기준(총 분)을 유지한다.
+        constraintValue: String(Math.floor(difference / 60)),
       },
     ];
   };
@@ -1565,6 +1782,7 @@ export const ViewerWorkspace = forwardRef<
         {}
       );
 
+      queueLocalFormChangesByPage(byPage, nextByPage);
       overlaysByPageRef.current = nextByPage;
       pendingAllPagesSyncRef.current = nextByPage;
       pendingSyncRef.current = nextByPage[currentPage] ?? [];
@@ -1708,6 +1926,7 @@ export const ViewerWorkspace = forwardRef<
           affectedOverlayIds.has(String(o.id)) ? { ...o, value: 'na' } : o
         );
 
+        queueLocalFormChanges(items, nextItems);
         onOverlaysChange(pageNo, nextItems);
       });
     }

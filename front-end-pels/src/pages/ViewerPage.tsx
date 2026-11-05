@@ -135,6 +135,7 @@ export function ViewerPage() {
   const [constraintDoc, setConstraintDoc] = useState<ConstraintDoc | null>(
     null
   );
+  const [isSaving, setIsSaving] = useState(false);
 
   // ===== dialog / qr_dialog 상태 =====
   type ActiveDialog = {
@@ -712,7 +713,8 @@ export function ViewerPage() {
     (() => {
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const host = window.location.hostname; // 192.168.0.20 / localhost / 도메인
-      return `${proto}://${host}:8600`;
+      // 환경변수가 없는 로컬 실행에서는 broad-server 기본 포트(7300)를 사용한다.
+      return `${proto}://${host}:7300/pels_sink`;
     })();
 
   const wsRoom = useWebSocketRoom({
@@ -835,6 +837,27 @@ export function ViewerPage() {
       wsRoom.requestClientList(); // 열리자마자 한번 더 요청
     }
   }, [wsRoom.isOpen]);
+
+  const handleLocalFormChanges = useCallback(
+    (
+      changes: Array<{
+        formId: string;
+        value: string;
+        page: number;
+        type?: string;
+      }>
+    ) => {
+      changes.forEach(change => {
+        wsRoom.sendSetForm(
+          change.formId,
+          change.value,
+          change.page,
+          change.type
+        );
+      });
+    },
+    [wsRoom.sendSetForm]
+  );
 
   // roomState 미수신 fallback: 일정 시간 지나면 "동기화 완료"로 간주
   useEffect(() => {
@@ -1182,6 +1205,13 @@ export function ViewerPage() {
     if (!templateDoc) return null;
 
     const base: any = { ...templateDoc };
+    const now = new Date();
+    const z = (n: number) => String(n).padStart(2, '0');
+    const nowStr = `${now.getFullYear()}-${z(
+      now.getMonth() + 1
+    )}-${z(now.getDate())} ${z(now.getHours())}:${z(
+      now.getMinutes()
+    )}:${z(now.getSeconds())}`;
 
     const pages = (vPages || []).map(pg => {
       const W = pg.width || BASE_W;
@@ -1208,6 +1238,7 @@ export function ViewerPage() {
         wPct: o.wPct,
         hPct: o.hPct,
         value: o.value ?? '',
+        input_time: nowStr,
       }));
 
       return {
@@ -1227,14 +1258,6 @@ export function ViewerPage() {
     });
 
     base.pages = pages;
-
-    const now = new Date();
-    const z = (n: number) => String(n).padStart(2, '0');
-    const nowStr = `${now.getFullYear()}-${z(
-      now.getMonth() + 1
-    )}-${z(now.getDate())} ${z(now.getHours())}:${z(
-      now.getMinutes()
-    )}:${z(now.getSeconds())}`;
 
     base.updateDate = nowStr;
     if (!base.createDate) {
@@ -1261,6 +1284,51 @@ export function ViewerPage() {
       type: 'application/json',
     });
     saveAs(blob, `${baseName}.json`);
+  };
+
+  // DB 수행기록 저장. 권한 검증은 서버가 최종 책임을 진다.
+  const handleSaveToServer = async () => {
+    const TST_UNQ_KY_VAL = params.get('TST_UNQ_KY_VAL');
+    const data = buildFilledJson();
+
+    if (!TST_UNQ_KY_VAL || !data) {
+      alert('저장할 수행기록을 불러오지 못했습니다.');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const form = new URLSearchParams({
+        TST_UNQ_KY_VAL,
+        // 현 백엔드는 이 값을 요청 파라미터로 받고 있다. 권한 작업에서 세션값으로 대체해야 한다.
+        USER_ID: user.USER_ID,
+        USER_NM: user.USER_NAME,
+        FRM_OVER_JSON: JSON.stringify(data),
+        FRM_CONS_JSON: JSON.stringify(constraintDoc ?? {}),
+      });
+
+      const response = await axios.post('/mpps/CheckJsonSave_M.do', form, {
+        withCredentials: true,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+
+      if (String(response.data?.resultCd) !== 'true') {
+        throw new Error(response.data?.resultMsg || '저장에 실패했습니다.');
+      }
+
+      alert(response.data?.resultMsg || '저장되었습니다.');
+    } catch (error) {
+      console.error('[ViewerPage] 수행기록 저장 실패', error);
+      const message =
+        axios.isAxiosError(error)
+          ? error.response?.data?.resultMsg || error.message
+          : error instanceof Error
+            ? error.message
+            : '저장 중 오류가 발생했습니다.';
+      alert(message);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // ==========================
@@ -1394,6 +1462,8 @@ export function ViewerPage() {
           }}
           onPickConstraintJson={handlePickConstraintJson}
           onSaveJsonWithValues={handleSaveJsonWithValues}
+          onSave={handleSaveToServer}
+          isSaving={isSaving}
           onSavePdf={handleSavePdf}
           hasDialog={hasDialogInPage}
           hasQrDialog={hasQrInPage}
@@ -1451,6 +1521,7 @@ export function ViewerPage() {
                   }))
                 }
                 onOverlaysByPageChange={items => setOverlaysByPage(items)}
+                onLocalFormChanges={handleLocalFormChanges}
                 constraints={constraintDoc}
                 onQrDetected={showQrCodeInCurrentPage}
                 onDialogInfoChange={({ hasDialog, hasQrDialog }) => {
