@@ -51,9 +51,9 @@ export type OverlayType =
   | 'satisfactionbox'
   | 'button_o'
   | 'button_ox'
-  | 'button_oxn'
+  | 'button_oxr'
   | 'button_oxt'
-  | 'button_oxtn'
+  | 'button_oxtr'
   | 'movetopage'
   | 'formdrawing';
 
@@ -82,9 +82,9 @@ const OVERLAY_MAJOR_MAP: Record<OverlayType, MajorOverlayType> = {
   satisfactionbox: 'etc',
   button_o: 'button',
   button_ox: 'button',
-  button_oxn: 'button',
+  button_oxr: 'button',
   button_oxt: 'button',
-  button_oxtn: 'button',
+  button_oxtr: 'button',
   movetopage: 'button',
   formdrawing: 'button',
 };
@@ -177,9 +177,9 @@ const OVERLAY_PREVIEW: Partial<
 
   button_o: { label: '공란/O' },
   button_ox: { label: 'O/X' },
-  button_oxn: { label: 'O/X/N' },
-  button_oxt: { label: 'O/X/T' },
-  button_oxtn: { label: 'O/X/T/N' },
+  button_oxr: { label: 'O/X/□' },
+  button_oxt: { label: 'O/X/△' },
+  button_oxtr: { label: 'O/X/△/□' },
   movetopage: { label: '페이지 이동' },
   formdrawing: { label: '도면조회' },
 };
@@ -1226,9 +1226,9 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       satisfactionbox: { wPct: 0.18, hPct: 0.04, value: '' },
       button_o: { wPct: 0.055, hPct: 0.04, value: '' },
       button_ox: { wPct: 0.18, hPct: 0.04, value: '' },
-      button_oxn: { wPct: 0.18, hPct: 0.04, value: '' },
+      button_oxr: { wPct: 0.18, hPct: 0.04, value: '' },
       button_oxt: { wPct: 0.18, hPct: 0.04, value: '' },
-      button_oxtn: { wPct: 0.18, hPct: 0.04, value: '' },
+      button_oxtr: { wPct: 0.18, hPct: 0.04, value: '' },
       movetopage: { wPct: 0.32, hPct: 0.035, value: '' },
       formdrawing: { wPct: 0.32, hPct: 0.035, value: '' },
     };

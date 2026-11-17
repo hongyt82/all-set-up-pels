@@ -429,9 +429,9 @@ export type OverlayType =
   | 'satisfactionbox'
   | 'button_o'
   | 'button_ox'
-  | 'button_oxn'
+  | 'button_oxr'
   | 'button_oxt'
-  | 'button_oxtn'
+  | 'button_oxtr'
 
   // rule-only clickable area
   | 'movetopage'

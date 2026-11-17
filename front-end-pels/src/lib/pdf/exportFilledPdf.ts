@@ -536,15 +536,15 @@ export async function exportFilledPdf(params: {
 
         case 'button_o':
         case 'button_ox':
-        case 'button_oxn':
+        case 'button_oxr':
         case 'button_oxt':
-        case 'button_oxtn': {
+        case 'button_oxtr': {
           const displayMap: Record<string, string> = {
             none: '',
             o: 'O',
             x: 'X',
-            n: 'N',
-            t: 'T',
+            '△': '△',
+            '□': '□',
           };
 
           const value = String(c.value || 'none').toLowerCase();

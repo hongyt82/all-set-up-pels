@@ -109,9 +109,9 @@ const QUICK_TOOL_BY_CATEGORY: Partial<
   button: [
     { id: 'button_o', type: 'button_o', label: 'O' },
     { id: 'button_ox', type: 'button_ox', label: 'OX' },
-    { id: 'button_oxn', type: 'button_oxn', label: 'OXN' },
-    { id: 'button_oxt', type: 'button_oxt', label: 'OXT' },
-    { id: 'button_oxtn', type: 'button_oxtn', label: 'OXTN' },
+    { id: 'button_oxr', type: 'button_oxr', label: 'OX□' },
+    { id: 'button_oxt', type: 'button_oxt', label: 'OX△' },
+    { id: 'button_oxtr', type: 'button_oxtr', label: 'OX△□' },
     { id: 'movetopage', type: 'movetopage', label: '페이지 이동' },
     { id: 'formdrawing', type: 'formdrawing', label: '도면조회' },
   ],

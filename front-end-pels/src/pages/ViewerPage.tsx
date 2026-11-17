@@ -57,9 +57,9 @@ const SUPPORTED_TYPES: OverlayType[] = [
   'satisfactionbox',
   'button_o',
   'button_ox',
-  'button_oxn',
+  'button_oxr',
   'button_oxt',
-  'button_oxtn',
+  'button_oxtr',
 ];
 
 type SupportedType = OverlayType;
@@ -1288,10 +1288,10 @@ export function ViewerPage() {
 
   // DB 수행기록 저장. 권한 검증은 서버가 최종 책임을 진다.
   const handleSaveToServer = async () => {
-    const TST_UNQ_KY_VAL = params.get('TST_UNQ_KY_VAL');
+    const CHCK_SNO = params.get('CHCK_SNO');
     const data = buildFilledJson();
 
-    if (!TST_UNQ_KY_VAL || !data) {
+    if (!CHCK_SNO || !data) {
       alert('저장할 수행기록을 불러오지 못했습니다.');
       return;
     }
@@ -1299,7 +1299,7 @@ export function ViewerPage() {
     setIsSaving(true);
     try {
       const form = new URLSearchParams({
-        TST_UNQ_KY_VAL,
+        CHCK_SNO,
         // 현 백엔드는 이 값을 요청 파라미터로 받고 있다. 권한 작업에서 세션값으로 대체해야 한다.
         USER_ID: user.USER_ID,
         USER_NM: user.USER_NAME,
@@ -1307,7 +1307,7 @@ export function ViewerPage() {
         FRM_CONS_JSON: JSON.stringify(constraintDoc ?? {}),
       });
 
-      const response = await axios.post('/mpps/CheckJsonSave_M.do', form, {
+      const response = await axios.post('/pels/Exam_JsonSave_M.do', form, {
         withCredentials: true,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });

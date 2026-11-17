@@ -324,9 +324,9 @@ export const ViewerWorkspace = forwardRef<
     const map: Record<string, string[]> = {
       button_o: ['none', 'o'],
       button_ox: ['none', 'o', 'x'],
-      button_oxn: ['none', 'o', 'x', 'n'],
-      button_oxt: ['none', 'o', 'x', 't'],
-      button_oxtn: ['none', 'o', 'x', 't', 'n'],
+      button_oxr: ['none', 'o', 'x', '□'],
+      button_oxt: ['none', 'o', 'x', '△'],
+      button_oxtr: ['none', 'o', 'x', '△', '□'],
     };
 
     const order = map[type] ?? ['none'];
@@ -1539,8 +1539,8 @@ export const ViewerWorkspace = forwardRef<
       {
         targetId,
         value,
-        // 기존 HH:mm Rule의 비교 기준(총 분)을 유지한다.
-        constraintValue: String(Math.floor(difference / 60)),
+        // 시간 차이 Rule은 시간 컴포넌트 형식과 무관하게 경과 총 초로 비교한다.
+        constraintValue: String(difference),
       },
     ];
   };
@@ -2702,15 +2702,15 @@ export const ViewerWorkspace = forwardRef<
       // =========================
 
       case 'button_ox':
-      case 'button_oxn':
+      case 'button_oxr':
       case 'button_oxt':
-      case 'button_oxtn': {
+      case 'button_oxtr': {
         const displayMap: Record<string, string> = {
           none: '',
           o: 'O',
           x: 'X',
-          n: 'N',
-          t: 'T',
+          '△': '△',
+          '□': '□',
         };
 
         const value = ov.value || 'none';
