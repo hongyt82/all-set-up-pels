@@ -110,7 +110,7 @@ export default defineConfig(({ mode }) => {
           target: 'http://localhost:8484',
           changeOrigin: true,
         },
-        "/pels/CheckJsonSave_M.do": {
+        "/pels/Exam_JsonSave_M.do": {
           target: "http://localhost:8484",
           changeOrigin: true,
         },
