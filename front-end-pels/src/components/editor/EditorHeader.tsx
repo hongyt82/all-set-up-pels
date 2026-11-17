@@ -786,6 +786,23 @@ export function EditorHeader({
                           return;
                         }
 
+                        const copyRange =
+                          copyStart === copyEnd
+                            ? `${copyStart}페이지`
+                            : `${copyStart}~${copyEnd}페이지`;
+                        const insertPosition =
+                          insertAfter === 0
+                            ? '문서 처음에'
+                            : `${insertAfter}페이지 뒤에`;
+
+                        if (
+                          !window.confirm(
+                            `${copyRange}를 복사하여\n${insertPosition} 삽입하시겠습니까?`
+                          )
+                        ) {
+                          return;
+                        }
+
                         onCopyPages?.({
                           fromStart: copyStart,
                           fromEnd: copyEnd,
@@ -806,7 +823,16 @@ export function EditorHeader({
                 size="sm"
                 className="px-2 py-1 text-[11px] hover:bg-red-500/30 text-red-200"
                 disabled={actionDisabled}
-                onClick={onDeletePage}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      '현재 페이지를 삭제하시겠습니까?\n페이지에 배치된 컴포넌트도 함께 삭제됩니다.'
+                    )
+                  ) {
+                    return;
+                  }
+                  onDeletePage?.();
+                }}
               >
                 삭제
               </Button>
