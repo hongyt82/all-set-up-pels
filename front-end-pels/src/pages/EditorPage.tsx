@@ -125,13 +125,13 @@ function moveRulesWithComponents(constraintDoc: any, moves: any[]) {
     components: [...(page.components ?? [])],
     dialog: page.dialog ? [...page.dialog] : page.dialog,
     qr_dialog: page.qr_dialog ? [...page.qr_dialog] : page.qr_dialog,
+    movetopage: page.movetopage ? [...page.movetopage] : page.movetopage,
+    formdrawing: page.formdrawing ? [...page.formdrawing] : page.formdrawing,
   }));
 
   const grouped = new Map<string, any[]>();
   moves
-    .filter(
-      move => move.type !== 'movetopage' && move.type !== 'formdrawing'
-    )
+    .filter(move => move.type !== 'movetopage' && move.type !== 'formdrawing')
     .forEach(move => {
       if (move.fromConstraintPageNo === move.toConstraintPageNo) return;
       const key = `${move.fromConstraintPageNo}:${move.toConstraintPageNo}`;
@@ -189,6 +189,122 @@ function moveRulesWithComponents(constraintDoc: any, moves: any[]) {
 
     moveDialogs('dialog');
     moveDialogs('qr_dialog');
+  });
+
+  // 페이지 이동/도면조회는 components 배열이 아니라 페이지 Rule의 별도
+  // 배열에 저장된다. 저장된 Rule을 다시 불러온 뒤 이 영역을 옮길 때도
+  // 화면 오버레이와 Rule의 소속 페이지를 함께 변경해야 한다.
+  const ruleOnlyGrouped = new Map<string, any[]>();
+  moves
+    .filter(
+      move => move.type === 'movetopage' || move.type === 'formdrawing'
+    )
+    .forEach(move => {
+      const key = `${move.type}:${move.fromConstraintPageNo}:${move.toConstraintPageNo}`;
+      ruleOnlyGrouped.set(key, [...(ruleOnlyGrouped.get(key) ?? []), move]);
+    });
+
+  ruleOnlyGrouped.forEach(group => {
+    const { type, fromConstraintPageNo, toConstraintPageNo } = group[0];
+    const field = type as 'movetopage' | 'formdrawing';
+    const sourceIndex = pages.findIndex(
+      (page: any) =>
+        Number(page.constraintPageNo) === Number(fromConstraintPageNo)
+    );
+    if (sourceIndex < 0) return;
+
+    let targetIndex = pages.findIndex(
+      (page: any) =>
+        Number(page.constraintPageNo) === Number(toConstraintPageNo)
+    );
+    if (targetIndex < 0) {
+      pages.push({ constraintPageNo: toConstraintPageNo, components: [] });
+      targetIndex = pages.length - 1;
+    }
+
+    // Rule에서 복원한 특수 컴포넌트 ID는 "타입_제약페이지_순번" 형식이다.
+    // 새로 추가했지만 아직 저장하지 않은 항목은 Rule에 없으므로 다음 저장 때
+    // EditorWorkspace가 현재 오버레이 위치를 기준으로 새로 생성한다.
+    const movesByIndex = new Map<number, any>();
+    const pattern = new RegExp(`^${field}_(\\d+)_(\\d+)$`);
+    group.forEach(move => {
+      const matched = pattern.exec(String(move.id));
+      if (matched) movesByIndex.set(Number(matched[2]) - 1, move);
+    });
+    if (movesByIndex.size === 0) return;
+
+    const source = pages[sourceIndex];
+    const target = pages[targetIndex];
+    const sourceAreas = Array.isArray(source[field]) ? source[field] : [];
+    const updateArea = (area: any, move: any) => ({
+      ...area,
+      ...(Number.isFinite(move.x) ? { x: move.x } : {}),
+      ...(Number.isFinite(move.y) ? { y: move.y } : {}),
+      ...(Number.isFinite(move.width) ? { width: move.width } : {}),
+      ...(Number.isFinite(move.height) ? { height: move.height } : {}),
+    });
+
+    // 같은 페이지에서 방향키로 이동한 경우에는 Rule 배열 순서는 유지하고
+    // 좌표만 갱신한다.
+    if (sourceIndex === targetIndex) {
+      source[field] = sourceAreas.map((area: any, index: number) => {
+        const move = movesByIndex.get(index);
+        return move ? updateArea(area, move) : area;
+      });
+      return;
+    }
+
+    const movingAreas = sourceAreas
+      .map((area: any, index: number) => ({
+        area,
+        move: movesByIndex.get(index),
+      }))
+      .filter(item => item.move)
+      .map(item => updateArea(item.area, item.move));
+    if (movingAreas.length === 0) return;
+
+    source[field] = sourceAreas.filter(
+      (_: any, index: number) => !movesByIndex.has(index)
+    );
+    target[field] = [...(target[field] ?? []), ...movingAreas];
+  });
+
+  return { ...constraintDoc, pages };
+}
+
+function syncRuleOnlyOverlays(constraintDoc: any, items: any[]) {
+  if (!constraintDoc || !Array.isArray(constraintDoc.pages)) {
+    return constraintDoc;
+  }
+
+  const pages = constraintDoc.pages.map((page: any) => {
+    const { movetopage, formdrawing, ...rest } = page;
+    return { ...rest };
+  });
+
+  items.forEach(item => {
+    const field = item.type as 'movetopage' | 'formdrawing';
+    if (field !== 'movetopage' && field !== 'formdrawing') return;
+
+    let page = pages.find(
+      (candidate: any) =>
+        Number(candidate.constraintPageNo) === Number(item.constraintPageNo)
+    );
+    if (!page) {
+      page = { constraintPageNo: item.constraintPageNo, components: [] };
+      pages.push(page);
+    }
+
+    const area = {
+      x: item.x,
+      y: item.y,
+      width: item.width,
+      height: item.height,
+      ...(field === 'movetopage'
+        ? { targetPdfPage: Number(item.value || 1) }
+        : { value: String(item.value ?? '') }),
+    };
+    page[field] = [...(page[field] ?? []), area];
   });
 
   return { ...constraintDoc, pages };
@@ -1993,6 +2109,9 @@ export function EditorPage() {
                 onDeleteOverlayIds={handleDeletedOverlayIds}
                 onOverlayPageMoves={moves => {
                   setConstraintDoc(prev => moveRulesWithComponents(prev, moves));
+                }}
+                onRuleOnlyOverlaysChange={items => {
+                  setConstraintDoc(prev => syncRuleOnlyOverlays(prev, items));
                 }}
                 onDoubleClickOverlayId={id => {
                   if (!constraintSelection) return;

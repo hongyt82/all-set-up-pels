@@ -338,6 +338,23 @@ export interface EditorWorkspaceProps {
       type: OverlayType;
       fromConstraintPageNo: number;
       toConstraintPageNo: number;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+    }>
+  ) => void;
+
+  // 내부 Undo/Redo로 복원된 페이지 이동·도면조회 영역을 Rule JSON에도 반영한다.
+  onRuleOnlyOverlaysChange?: (
+    items: Array<{
+      type: 'movetopage' | 'formdrawing';
+      constraintPageNo: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      value: string;
     }>
   ) => void;
 }
@@ -513,6 +530,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       type: OverlayType;
       fromConstraintPageNo: number;
       toConstraintPageNo: number;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
     }>
   >([]);
   const MAX_HISTORY = 100;
@@ -802,11 +823,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     const major = getMajorType(type);
     const cur = ++(seqRef.current as any)[major];
 
-    const safeDocKey = String(docKey).replace(/[^A-Za-z0-9]/g, '');
     const p = String(page).padStart(3, '0');
     const c = String(cur).padStart(4, '0');
 
-    return `${safeDocKey}${p}${c}`;
+    return `${p}${c}`;
   };
 
   const selectedInPage = () =>
@@ -846,6 +866,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     const currentSnap = overlays.map(o => ({ ...o }));
     redoStack.current.push(currentSnap);
     setOverlays(prevSnap.map(o => ({ ...o })));
+    syncRuleOnlyOverlays(prevSnap);
   };
 
   const redo = () => {
@@ -854,6 +875,28 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     const currentSnap = overlays.map(o => ({ ...o }));
     undoStack.current.push(currentSnap);
     setOverlays(nextSnap.map(o => ({ ...o })));
+    syncRuleOnlyOverlays(nextSnap);
+  };
+
+  const syncRuleOnlyOverlays = (items: OverlayItem[]) => {
+    const ruleOnlyItems = items.flatMap(item => {
+      if (item.type !== 'movetopage' && item.type !== 'formdrawing') return [];
+
+      const page = pages.find(candidate => candidate.pageId === item.pageId);
+      if (!page) return [];
+
+      return [{
+        type: item.type,
+        constraintPageNo: page.constraintPageNo,
+        x: Math.round(item.xPct * page.width),
+        y: Math.round(item.yPct * page.height),
+        width: Math.round(item.wPct * page.width),
+        height: Math.round(item.hPct * page.height),
+        value: String(item.value ?? ''),
+      }];
+    });
+
+    props.onRuleOnlyOverlaysChange?.(ruleOnlyItems);
   };
 
   // ===== PDF 상태 & 렌더링 - 파일 로드 / 렌더링 =====
@@ -1187,6 +1230,56 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
 
   // ===== 오버레이 추가/삭제 =====
 
+  /** 이동 페이지/도면조회 컴포넌트의 값을 같은 규칙으로 입력·검증한다. */
+  const promptSpecialOverlayValue = (
+    type: OverlayType,
+    currentValue = ''
+  ): string | null => {
+    if (type === 'movetopage') {
+      const target = window
+        .prompt('이동할 페이지 번호를 입력하세요', currentValue)
+        ?.trim();
+
+      if (target == null) return null;
+
+      const targetNo = Number(target);
+      if (!Number.isFinite(targetNo) || targetNo <= 0) {
+        alert('이동할 페이지 번호는 1 이상의 숫자로 입력해야 합니다.');
+        return null;
+      }
+
+      return String(targetNo);
+    }
+
+    if (type === 'formdrawing') {
+      const drawingValue = window
+        .prompt('도면조회 연결값을 입력하세요', currentValue)
+        ?.trim();
+
+      if (drawingValue == null) return null;
+      if (!drawingValue) {
+        alert('도면조회 연결값은 필수입니다.');
+        return null;
+      }
+
+      return drawingValue;
+    }
+
+    return null;
+  };
+
+  const editSpecialOverlayValue = (overlay: OverlayItem) => {
+    const value = promptSpecialOverlayValue(
+      overlay.type,
+      String(overlay.value ?? '')
+    );
+    if (value == null) return;
+
+    setOverlays(prev =>
+      prev.map(item => (item.uid === overlay.uid ? { ...item, value } : item))
+    );
+  };
+
   const addOverlay = (type: OverlayType, option?: string) => {
     if (!pdfDoc) return;
 
@@ -1252,28 +1345,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       hPct = calendarPreview.hPct;
     }
 
-    if (type === 'movetopage') {
-      const target =
-        window.prompt('이동할 페이지 번호를 입력하세요')?.trim() || '';
-      const targetNo = Number(target);
-
-      if (!Number.isFinite(targetNo) || targetNo <= 0) {
-        alert('이동할 페이지 번호는 1 이상의 숫자로 입력해야 합니다.');
-        return;
-      }
-
-      value = String(targetNo);
-    }
-    if (type === 'formdrawing') {
-      const drawingValue =
-        window.prompt('도면조회 연결값을 입력하세요')?.trim() || '';
-
-      if (!drawingValue) {
-        alert('도면조회 연결값은 필수입니다.');
-        return;
-      }
-
-      value = drawingValue;
+    if (type === 'movetopage' || type === 'formdrawing') {
+      const specialValue = promptSpecialOverlayValue(type, value);
+      if (specialValue == null) return;
+      value = specialValue;
     }
     if (isSquareType(type)) {
       const s = Math.min(wPct, hPct);
@@ -1878,10 +1953,34 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         });
       });
 
+      // Rule 갱신으로 특수 컴포넌트를 다시 만들 때 기존 uid를 이어받는다.
+      // 선택 상태는 uid를 기준으로 관리하므로, 페이지 이동 뒤에도 다중 선택이
+      // 풀리지 않는다.
+      const previousRuleOnly = prev.filter(isRestoredRuleOnlyOverlay);
+      const usedPreviousUids = new Set<string>();
+      const reuseUid = (overlay: OverlayItem) => {
+        const matched = previousRuleOnly.find(previous => {
+          if (usedPreviousUids.has(previous.uid)) return false;
+          return (
+            previous.type === overlay.type &&
+            previous.pageId === overlay.pageId &&
+            previous.value === overlay.value &&
+            Math.abs(previous.xPct - overlay.xPct) < 0.003 &&
+            Math.abs(previous.yPct - overlay.yPct) < 0.003 &&
+            Math.abs(previous.wPct - overlay.wPct) < 0.003 &&
+            Math.abs(previous.hPct - overlay.hPct) < 0.003
+          );
+        });
+
+        if (!matched) return overlay;
+        usedPreviousUids.add(matched.uid);
+        return { ...overlay, uid: matched.uid };
+      };
+
       return [
         ...withoutRestoredRuleOnly,
-        ...restoredMoveToPage,
-        ...restoredFormDrawing,
+        ...restoredMoveToPage.map(reuseUid),
+        ...restoredFormDrawing.map(reuseUid),
       ];
     });
   }, [constraints, pages]);
@@ -1932,6 +2031,10 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         type: OverlayType;
         fromConstraintPageNo: number;
         toConstraintPageNo: number;
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
       }> = [];
 
       const next = prev.map(o => {
@@ -1971,18 +2074,29 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         y = Math.max(0, Math.min(maxY, y));
 
         const nextPageId = pages[pageIdx].pageId;
-        if (nextPageId !== o.pageId) {
-          const fromPage = pages.find(p => p.pageId === o.pageId);
-          const toPage = pages[pageIdx];
+        const fromPage = pages.find(p => p.pageId === o.pageId);
+        const toPage = pages[pageIdx];
+        const isRuleOnly =
+          o.type === 'movetopage' || o.type === 'formdrawing';
 
-          if (fromPage && toPage) {
-            moved.push({
-              id: String(o.id),
-              type: o.type,
-              fromConstraintPageNo: fromPage.constraintPageNo,
-              toConstraintPageNo: toPage.constraintPageNo,
-            });
-          }
+        // 일반 컴포넌트는 페이지를 넘을 때만 Rule 소속을 갱신한다.
+        // 특수 컴포넌트는 같은 페이지 안에서 방향키로 이동해도 Rule 배열의
+        // 좌표가 최신값을 가져야 Rule 복원 effect가 원위치로 덮어쓰지 않는다.
+        if (fromPage && toPage && (nextPageId !== o.pageId || isRuleOnly)) {
+          moved.push({
+            id: String(o.id),
+            type: o.type,
+            fromConstraintPageNo: fromPage.constraintPageNo,
+            toConstraintPageNo: toPage.constraintPageNo,
+            ...(isRuleOnly
+              ? {
+                  x: Math.round(x * toPage.width),
+                  y: Math.round(y * toPage.height),
+                  width: Math.round(o.wPct * toPage.width),
+                  height: Math.round(o.hPct * toPage.height),
+                }
+              : {}),
+          });
         }
 
         return {
@@ -2016,6 +2130,45 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     moveAcrossPages(deltaXPct, deltaYPct, 'selectedOnly');
   };
 
+  // Shift + PageUp/PageDown: 드래그로 경계를 넘지 않고 선택 컴포넌트를
+  // 인접 페이지로 옮긴다. 정규화 좌표를 그대로 유지해 페이지 전환 과정에서
+  // 위치 보정값이 누적되지 않도록 한다.
+  const moveSelectedToAdjacentPage = (direction: -1 | 1) => {
+    if (!currentPageId) return false;
+
+    const currentPageIndex = pages.findIndex(
+      page => page.pageId === currentPageId
+    );
+    const currentPage = pages[currentPageIndex];
+    const targetPage = pages[currentPageIndex + direction];
+    const items = selectedInPage();
+
+    if (!currentPage || !targetPage || items.length === 0) return false;
+
+    const selectedUids = new Set(items.map(item => item.uid));
+
+    pushUndoSnapshot();
+    pendingOverlayPageMovesRef.current = [
+      ...pendingOverlayPageMovesRef.current,
+      ...items.map(item => ({
+        id: String(item.id),
+        type: item.type,
+        fromConstraintPageNo: currentPage.constraintPageNo,
+        toConstraintPageNo: targetPage.constraintPageNo,
+      })),
+    ];
+
+    setOverlays(prev =>
+      prev.map(item =>
+        selectedUids.has(item.uid)
+          ? { ...item, pageId: targetPage.pageId }
+          : item
+      )
+    );
+    setCurrentPageId(targetPage.pageId);
+    return true;
+  };
+
   // ===== 글리프 기반 체크박스 자동 감지 =====
   const autoDetectGlyphCheckboxes = async () => {
     if (!pdfDoc) return;
@@ -2041,54 +2194,60 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       const existingIds = new Set(next.map(o => o.id));
 
       for (const b of boxes) {
-        const pageId = pages[b.page - 1]?.pageId;
-        if (!pageId) continue;
-
-        const pageSize = getPageSize(pageId);
-        const originalSquareSize = Math.min(b.wPct, b.hPct);
-        const minSize = 14 / Math.min(pageSize.w, pageSize.h);
-        const wPct = Math.min(1, Math.max(minSize, originalSquareSize * AUTO_CHECKBOX_SCALE));
-        const hPct = wPct;
-        const originalCenterX = b.xPct + originalSquareSize / 2;
-        const originalCenterY = b.yPct + originalSquareSize / 2;
-        const xPct = Math.max(
-          0,
-          Math.min(1 - wPct, originalCenterX - wPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
-        );
-        const yPct = Math.max(
-          0,
-          Math.min(1 - hPct, originalCenterY - hPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
+        // 감지기의 page는 PDF 원본 페이지 번호다. 복사본도 같은 원본 PDF를
+        // 참조하므로 해당 pdfPageNo를 가진 모든 편집 페이지에 배치한다.
+        const targetPages = pages.filter(
+          p => Number(p.pdfPageNo) === Number(b.page)
         );
 
-        const exists = next.some(
-          o =>
-            o.pageId === pageId &&
-            o.type === 'checkbox' &&
-            Math.abs(o.xPct - xPct) < epsilon &&
-            Math.abs(o.yPct - yPct) < epsilon
-        );
+        for (const page of targetPages) {
+          const pageId = page.pageId;
+          const pageSize = getPageSize(pageId);
+          const originalSquareSize = Math.min(b.wPct, b.hPct);
+          const minSize = 14 / Math.min(pageSize.w, pageSize.h);
+          const wPct = Math.min(1, Math.max(minSize, originalSquareSize * AUTO_CHECKBOX_SCALE));
+          const hPct = wPct;
+          const originalCenterX = b.xPct + originalSquareSize / 2;
+          const originalCenterY = b.yPct + originalSquareSize / 2;
+          const xPct = Math.max(
+            0,
+            Math.min(1 - wPct, originalCenterX - wPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
+          );
+          const yPct = Math.max(
+            0,
+            Math.min(1 - hPct, originalCenterY - hPct / 2 + AUTO_CHECKBOX_NUDGE_PCT)
+          );
 
-        if (exists) continue;
+          const exists = next.some(
+            o =>
+              o.pageId === pageId &&
+              o.type === 'checkbox' &&
+              Math.abs(o.xPct - xPct) < epsilon &&
+              Math.abs(o.yPct - yPct) < epsilon
+          );
 
-        let newId = nextId('checkbox', b.page);
+          if (exists) continue;
 
-        while (existingIds.has(newId)) {
-          newId = nextId('checkbox', b.page);
+          let newId = nextId('checkbox', page.logicalPageIndex);
+
+          while (existingIds.has(newId)) {
+            newId = nextId('checkbox', page.logicalPageIndex);
+          }
+          existingIds.add(newId);
+
+          next.push({
+            uid: `checkbox-${Date.now()}-${Math.random()}`,
+            id: newId,
+            title: newId,
+            type: 'checkbox',
+            pageId,
+            xPct,
+            yPct,
+            wPct,
+            hPct,
+            value: 'n',
+          });
         }
-        existingIds.add(newId);
-
-        next.push({
-          uid: `checkbox-${Date.now()}-${Math.random()}`,
-          id: newId,
-          title: newId,
-          type: 'checkbox',
-          pageId,
-          xPct,
-          yPct,
-          wPct,
-          hPct,
-          value: 'n',
-        });
       }
 
       return next;
@@ -2128,41 +2287,44 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       const existingIds = new Set(next.map(o => o.id));
 
       for (const b of uniqueBoxes) {
-        const page = pages[b.page - 1];
-        if (!page) continue;
-
-        const x = Math.max(0, Math.min(1 - b.wPct, b.xPct + 0.05));
-        const y = Math.max(0, Math.min(1 - b.hPct, b.yPct));
-
-        const exists = next.some(
-          o =>
-            o.pageId === page.pageId &&
-            o.type === 'circleslash' &&
-            o.title === b.text &&
-            Math.abs(o.xPct - x) < epsilon &&
-            Math.abs(o.yPct - y) < epsilon
+        const targetPages = pages.filter(
+          p => Number(p.pdfPageNo) === Number(b.page)
         );
 
-        if (exists) continue;
+        for (const page of targetPages) {
+          const x = Math.max(0, Math.min(1 - b.wPct, b.xPct + 0.05));
+          const y = Math.max(0, Math.min(1 - b.hPct, b.yPct));
 
-        let newId = nextId('circleslash', b.page);
-        while (existingIds.has(newId)) {
-          newId = nextId('circleslash', b.page);
+          const exists = next.some(
+            o =>
+              o.pageId === page.pageId &&
+              o.type === 'circleslash' &&
+              o.title === b.text &&
+              Math.abs(o.xPct - x) < epsilon &&
+              Math.abs(o.yPct - y) < epsilon
+          );
+
+          if (exists) continue;
+
+          let newId = nextId('circleslash', page.logicalPageIndex);
+          while (existingIds.has(newId)) {
+            newId = nextId('circleslash', page.logicalPageIndex);
+          }
+          existingIds.add(newId);
+
+          next.push({
+            uid: `circleslash-${Date.now()}-${Math.random()}`,
+            id: newId,
+            title: b.text,
+            type: 'circleslash',
+            pageId: page.pageId,
+            xPct: x,
+            yPct: y,
+            wPct: b.wPct,
+            hPct: b.hPct,
+            value: '',
+          });
         }
-        existingIds.add(newId);
-
-        next.push({
-          uid: `circleslash-${Date.now()}-${Math.random()}`,
-          id: newId,
-          title: b.text,
-          type: 'circleslash',
-          pageId: page.pageId,
-          xPct: x,
-          yPct: y,
-          wPct: b.wPct,
-          hPct: b.hPct,
-          value: '',
-        });
       }
 
       return next;
@@ -2378,6 +2540,26 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       const selectedInCurrentPage = inPage.filter(o =>
         selected.includes(o.uid)
       );
+
+      if (hasShift && e.key === 'PageUp') {
+        if (selectedInCurrentPage.length > 0) {
+          moveSelectedToAdjacentPage(-1);
+        } else {
+          goPrevPage();
+        }
+        e.preventDefault();
+        return;
+      }
+
+      if (hasShift && e.key === 'PageDown') {
+        if (selectedInCurrentPage.length > 0) {
+          moveSelectedToAdjacentPage(1);
+        } else {
+          goNextPage();
+        }
+        e.preventDefault();
+        return;
+      }
 
       if (e.key === 'PageUp') {
         goPrevPage();
@@ -3300,64 +3482,11 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
                           e.preventDefault();
                           e.stopPropagation();
 
-                          if (ov.type === 'movetopage') {
-                            const target = window
-                              .prompt(
-                                '이동할 페이지 번호를 입력하세요',
-                                String(ov.value ?? '')
-                              )
-                              ?.trim();
-
-                            if (target == null) return;
-
-                            const targetNo = Number(target);
-                            if (!Number.isFinite(targetNo) || targetNo <= 0) {
-                              alert(
-                                '이동할 페이지 번호는 1 이상의 숫자로 입력해야 합니다.'
-                              );
-                              return;
-                            }
-
-                            setOverlays(prev =>
-                              prev.map(item =>
-                                item.uid === ov.uid
-                                  ? {
-                                      ...item,
-                                      value: String(targetNo),
-                                    }
-                                  : item
-                              )
-                            );
-
-                            return;
-                          }
-
-                          if (ov.type === 'formdrawing') {
-                            const drawingValue = window
-                              .prompt(
-                                '도면조회 연결값을 입력하세요',
-                                String(ov.value ?? '')
-                              )
-                              ?.trim();
-
-                            if (drawingValue == null) return;
-
-                            if (!drawingValue) {
-                              alert('도면조회 연결값은 필수입니다.');
-                              return;
-                            }
-
-                            setOverlays(prev =>
-                              prev.map(item =>
-                                item.uid === ov.uid
-                                  ? {
-                                      ...item,
-                                      value: drawingValue,
-                                    }
-                                  : item
-                              )
-                            );
-
+                          if (
+                            ov.type === 'movetopage' ||
+                            ov.type === 'formdrawing'
+                          ) {
+                            editSpecialOverlayValue(ov);
                             return;
                           }
 
@@ -3367,64 +3496,11 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
                           e.preventDefault();
                           e.stopPropagation();
 
-                          if (ov.type === 'movetopage') {
-                            const target = window
-                              .prompt(
-                                '이동할 페이지 번호를 입력하세요',
-                                String(ov.value ?? '')
-                              )
-                              ?.trim();
-
-                            if (target == null) return;
-
-                            const targetNo = Number(target);
-                            if (!Number.isFinite(targetNo) || targetNo <= 0) {
-                              alert(
-                                '이동할 페이지 번호는 1 이상의 숫자로 입력해야 합니다.'
-                              );
-                              return;
-                            }
-
-                            setOverlays(prev =>
-                              prev.map(item =>
-                                item.uid === ov.uid
-                                  ? {
-                                      ...item,
-                                      value: String(targetNo),
-                                    }
-                                  : item
-                              )
-                            );
-
-                            return;
-                          }
-
-                          if (ov.type === 'formdrawing') {
-                            const drawingValue = window
-                              .prompt(
-                                '도면조회 연결값을 입력하세요',
-                                String(ov.value ?? '')
-                              )
-                              ?.trim();
-
-                            if (drawingValue == null) return;
-
-                            if (!drawingValue) {
-                              alert('도면조회 연결값은 필수입니다.');
-                              return;
-                            }
-
-                            setOverlays(prev =>
-                              prev.map(item =>
-                                item.uid === ov.uid
-                                  ? {
-                                      ...item,
-                                      value: drawingValue,
-                                    }
-                                  : item
-                              )
-                            );
-
+                          if (
+                            ov.type === 'movetopage' ||
+                            ov.type === 'formdrawing'
+                          ) {
+                            editSpecialOverlayValue(ov);
                             return;
                           }
 

@@ -168,6 +168,37 @@ export function ViewerPage() {
   const [activeDialog, setActiveDialog] = useState<ActiveDialog | null>(null);
   const [dialogTag, setDialogTag] = useState<string | null>(null);
   const [selectedDialogIdx, setSelectedDialogIdx] = useState(0);
+  const [formDrawingHtml, setFormDrawingHtml] = useState<string | null>(null);
+  const [formDrawingId, setFormDrawingId] = useState('');
+  const [isFormDrawingLoading, setIsFormDrawingLoading] = useState(false);
+
+  async function showFormDrawing(formId: string) {
+    const normalizedFormId = String(formId ?? '').trim();
+    if (!normalizedFormId || isFormDrawingLoading) return;
+
+    setIsFormDrawingLoading(true);
+    try {
+      // 모바일과 동일하게 Form_Draw_M.do에 서식 ID를 전달하고, 응답 HTML을
+      // 별도 창에서 표시한다.
+      const response = await axios.get('/pels/Form_Draw_M.do', {
+        params: { FRM_ID: normalizedFormId },
+        responseType: 'text',
+        withCredentials: true,
+      });
+      const html = String(response.data ?? '').trim();
+      if (!html) {
+        alert('도면조회 결과가 없습니다.');
+        return;
+      }
+      setFormDrawingId(normalizedFormId);
+      setFormDrawingHtml(html);
+    } catch (error) {
+      console.error('[Viewer][FormDrawing] load failed', error);
+      alert('도면조회 중 오류가 발생했습니다.');
+    } finally {
+      setIsFormDrawingLoading(false);
+    }
+  }
 
   function showDialogGroupInCurrentPage() {
     if (!constraintDoc) return;

@@ -65,6 +65,9 @@ export interface ViewerWorkspaceProps {
     changes: Array<{ formId: string; value: string; page: number; type?: string }>
   ) => void;
 
+  /** 도면조회 영역을 클릭했을 때 Rule의 formdrawing.value(서식 ID)를 전달한다. */
+  onRequestFormDrawing?: (formId: string) => void;
+
   onDialogInfoChange?: (info: {
     hasDialog: boolean;
     hasQrDialog: boolean;
@@ -2873,9 +2876,15 @@ export const ViewerWorkspace = forwardRef<
       const value = String(item.value ?? '');
 
       return (
-        <div
+        <button
           key={`formdrawing-${currentPage}-${index}`}
+          type="button"
           title={`도면: ${value}`}
+          onClick={e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (value) props.onRequestFormDrawing?.(value);
+          }}
           style={{
             position: 'absolute',
             left: x,
@@ -2889,7 +2898,7 @@ export const ViewerWorkspace = forwardRef<
             boxSizing: 'border-box',
             borderRadius: 4,
             overflow: 'hidden',
-            pointerEvents: 'none',
+            cursor: value ? 'pointer' : 'default',
             zIndex: 20,
           }}
         >
@@ -2914,7 +2923,7 @@ export const ViewerWorkspace = forwardRef<
           >
             도면: {value || '-'}
           </span>
-        </div>
+        </button>
       );
     });
   };
