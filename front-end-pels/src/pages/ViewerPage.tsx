@@ -1555,6 +1555,7 @@ export function ViewerPage() {
                 onLocalFormChanges={handleLocalFormChanges}
                 constraints={constraintDoc}
                 onQrDetected={showQrCodeInCurrentPage}
+                onRequestFormDrawing={showFormDrawing}
                 onDialogInfoChange={({ hasDialog, hasQrDialog }) => {
                   setHasDialogInPage(hasDialog);
                   setHasQrInPage(hasQrDialog);
@@ -1700,6 +1701,33 @@ export function ViewerPage() {
         </div>
       )}
 
+      {formDrawingHtml && (
+        <div
+          className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/50"
+          onMouseDown={() => setFormDrawingHtml(null)}
+        >
+          <div
+            className="bg-white w-[96vw] h-[92vh] rounded shadow-lg overflow-hidden flex flex-col"
+            onMouseDown={e => e.stopPropagation()}
+          >
+            <div className="p-3 border-b flex justify-between items-center">
+              <div className="font-semibold">도면조회: {formDrawingId}</div>
+              <button
+                className="text-sm px-2"
+                onClick={() => setFormDrawingHtml(null)}
+              >
+                닫기
+              </button>
+            </div>
+            <iframe
+              title={`도면조회 ${formDrawingId}`}
+              srcDoc={formDrawingHtml}
+              className="w-full flex-1 border-0"
+              sandbox="allow-forms allow-modals allow-popups allow-scripts allow-same-origin"
+            />
+          </div>
+        </div>
+      )}
       <div ref={footerRef}>
         <ViewerFooter
           currentFile={currentFile}
