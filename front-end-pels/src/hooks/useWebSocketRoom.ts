@@ -57,6 +57,7 @@ type WSMessage =
 
 export type UseWebSocketRoomOptions = {
   wsUrl?: string; // optional
+  enabled?: boolean;
   roomId: string;
   clientKey: string;
   user: UserInfo;
@@ -89,6 +90,7 @@ function buildWsUrl(explicit?: string, port = 8600) {
 export function useWebSocketRoom(opts: UseWebSocketRoomOptions) {
   const {
     wsUrl: wsUrlFromOpts,
+    enabled = true,
     wsPort = 8600,
     roomId,
     clientKey,
@@ -432,10 +434,11 @@ export function useWebSocketRoom(opts: UseWebSocketRoomOptions) {
   }, [wsUrl, roomId, clientKey, sendNewClient, requestClientList]);
 
   useEffect(() => {
+    if (!enabled) return;
     connect();
     return () => close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connect]);
+  }, [connect, enabled]);
 
   return {
     isOpen,

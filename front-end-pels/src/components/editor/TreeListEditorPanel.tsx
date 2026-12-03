@@ -85,6 +85,41 @@ export const TreeListEditorPanel: React.FC<Props> = ({
   const [size, setSize] = useState({ width: 520, height: 600 });
   const [position, setPosition] = useState({ x: 100, y: 80 });
 
+  const autoBuildTree = () => {
+    if (!circleSlashItems.length) {
+      alert('자동 구성할 circleslash가 없습니다.');
+      return;
+    }
+    if (!window.confirm('현재 편집 중인 트리를 자동 구성 결과로 바꾸시겠습니까? 저장 전까지 기존 룰에는 반영되지 않습니다.')) return;
+
+    const counts = new Map<string, number>();
+    circleSlashItems.forEach(item => {
+      const title = item.title.trim();
+      counts.set(title, (counts.get(title) ?? 0) + 1);
+    });
+    const nodes = circleSlashItems.map(item => ({ id: item.id, title: item.title, children: [] as UiNode[] }));
+    const byTitle = new Map(nodes.filter(node => counts.get(node.title.trim()) === 1).map(node => [node.title.trim(), node]));
+    const roots: UiNode[] = [];
+    let unresolved = 0;
+    nodes.forEach(node => {
+      const title = node.title.trim();
+      const parts = title.split('.');
+      let parentTitle = parts.length > 2 ? parts.slice(0, -1).join('.') : '';
+      if (parts.length === 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1]) && parts[1] !== '0') parentTitle = `${parts[0]}.0`;
+      const parent = parentTitle && counts.get(title) === 1 ? byTitle.get(parentTitle) : undefined;
+      if (parent && parent !== node) parent.children.push(node);
+      else {
+        roots.push(node);
+        if (parentTitle || (counts.get(title) ?? 0) > 1) unresolved++;
+      }
+    });
+    setTree(roots);
+    setSelectedIds([]);
+    setLastSelectedId(null);
+    setDraggingIds([]);
+    if (unresolved) alert(`부모가 없거나 제목이 중복된 항목 ${unresolved}개는 최상위에 배치했습니다. 확인 후 저장해 주세요.`);
+  };
+
   /**
    * ---------------------------------
    * 2. 트리 유틸
@@ -312,7 +347,8 @@ export const TreeListEditorPanel: React.FC<Props> = ({
             textAlign: 'right',
           }}
         >
-          <button onClick={onClose}>취소</button>
+          <button onClick={autoBuildTree}>자동 구성</button>
+          <button style={{ marginLeft: 8 }} onClick={onClose}>취소</button>
           <button
             style={{ marginLeft: 8 }}
             onClick={() => {

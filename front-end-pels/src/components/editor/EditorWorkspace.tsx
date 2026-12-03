@@ -15,7 +15,7 @@ import { saveAs } from 'file-saver';
 import { safeUUID } from '../../lib/safeUuid';
 
 import { detectGlyphBoxesInPdf } from '../../lib/pdfGlyphBoxDetector';
-import { detectTextPatternBoxesInPdf } from '../../lib/pdfTextPatternBoxDetector';
+import { detectProcedureNumberBoxes } from '../../lib/pdfTextPatternBoxDetector';
 import { BASE_PAGE_WIDTH, BASE_PAGE_HEIGHT } from '../../constants/pageSize';
 import axios from 'axios';
 import { devLog, devWarn } from '../../utils/devConsole';
@@ -331,6 +331,9 @@ export interface EditorWorkspaceProps {
     idMap: Record<string, string>;
   }) => void;
 
+  onPasteComponentRules?: (info: { sourcePageNo: number; targetPageNo: number; idMap: Record<string, string>; rules: any[]; sourceIds: string[] }) => { pageNo: number; rules: any[] } | null;
+  onPasteRulesHistory?: (entry: { pageNo: number; rules: any[] }, action: 'undo' | 'redo') => void;
+
   // Ctrl + 방향키 이동으로 페이지 경계를 넘긴 컴포넌트의 Rule 소속 동기화
   onOverlayPageMoves?: (
     moves: Array<{
@@ -523,6 +526,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
   const [overlays, setOverlays] = useState<OverlayItem[]>([]);
   const undoStack = useRef<OverlayItem[][]>([]);
   const redoStack = useRef<OverlayItem[][]>([]);
+  const pasteHistory = useRef(new WeakMap<OverlayItem[], { pageNo: number; rules: any[] }>());
   const dragUndoSnapshotRef = useRef<OverlayItem[] | null>(null);
   const pendingOverlayPageMovesRef = useRef<
     Array<{
@@ -565,6 +569,8 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
   });
 
   const clipboardRef = useRef<OverlayItem[] | null>(null);
+  const clipboardRulesRef = useRef<{ sourcePageNo: number; rules: any[]; sourceIds: string[] } | null>(null);
+  const sharedClipboardKey = 'mpps_editor_component_clipboard_v1';
 
   // ===== PDF 상태 & 렌더링 - worker / 공통 유틸 =====
 
@@ -864,6 +870,11 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     if (!undoStack.current.length) return;
     const prevSnap = undoStack.current.pop()!;
     const currentSnap = overlays.map(o => ({ ...o }));
+    const pasteEntry = pasteHistory.current.get(prevSnap);
+    if (pasteEntry) {
+      props.onPasteRulesHistory?.(pasteEntry, 'undo');
+      pasteHistory.current.set(currentSnap, pasteEntry);
+    }
     redoStack.current.push(currentSnap);
     setOverlays(prevSnap.map(o => ({ ...o })));
     syncRuleOnlyOverlays(prevSnap);
@@ -873,6 +884,11 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     if (!redoStack.current.length) return;
     const nextSnap = redoStack.current.pop()!;
     const currentSnap = overlays.map(o => ({ ...o }));
+    const pasteEntry = pasteHistory.current.get(nextSnap);
+    if (pasteEntry) {
+      props.onPasteRulesHistory?.(pasteEntry, 'redo');
+      pasteHistory.current.set(currentSnap, pasteEntry);
+    }
     undoStack.current.push(currentSnap);
     setOverlays(nextSnap.map(o => ({ ...o })));
     syncRuleOnlyOverlays(nextSnap);
@@ -1956,7 +1972,9 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
       // Rule 갱신으로 특수 컴포넌트를 다시 만들 때 기존 uid를 이어받는다.
       // 선택 상태는 uid를 기준으로 관리하므로, 페이지 이동 뒤에도 다중 선택이
       // 풀리지 않는다.
-      const previousRuleOnly = prev.filter(isRestoredRuleOnlyOverlay);
+      const previousRuleOnly = prev.filter(
+        overlay => overlay.type === 'movetopage' || overlay.type === 'formdrawing'
+      );
       const usedPreviousUids = new Set<string>();
       const reuseUid = (overlay: OverlayItem) => {
         const matched = previousRuleOnly.find(previous => {
@@ -1977,10 +1995,13 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         return { ...overlay, uid: matched.uid };
       };
 
-      return [
-        ...withoutRestoredRuleOnly,
+      const restored = [
         ...restoredMoveToPage.map(reuseUid),
         ...restoredFormDrawing.map(reuseUid),
+      ];
+      return [
+        ...withoutRestoredRuleOnly.filter(overlay => !usedPreviousUids.has(overlay.uid)),
+        ...restored,
       ];
     });
   }, [constraints, pages]);
@@ -1997,9 +2018,30 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
     const anchorY = Math.min(...items.map(o => o.yPct));
     const anchorItem = items.find(o => o.yPct === anchorY);
     const currentPageIndex = pages.findIndex(p => p.pageId === currentPageId);
+    // 방향키로 한 페이지에서 선택한 항목은 하나의 묶음으로 경계를 넘긴다.
+    // 다음 페이지 머리글 영역은 임시로 상단 16%를 제외한다.
+    const groupMove = scope === 'selectedOnly' &&
+      overlays.filter(o => selected.includes(o.uid)).every(o => o.pageId === currentPageId);
+    const groupTop = Math.min(...items.map(o => o.yPct));
+    const groupBottom = Math.max(...items.map(o => o.yPct + o.hPct));
+    const groupHeight = groupBottom - groupTop;
+    let groupPageIndex = currentPageIndex;
+    let groupDeltaY = deltaYPct;
+    if (groupMove && currentPageIndex >= 0 && deltaYPct !== 0) {
+      if (deltaYPct > 0 && groupBottom + deltaYPct > 1 && currentPageIndex < pages.length - 1) {
+        groupPageIndex++;
+        groupDeltaY = Math.min(0.16, Math.max(0, 1 - groupHeight)) - groupTop;
+      } else if (deltaYPct < 0 && groupTop + deltaYPct < 0 && currentPageIndex > 0) {
+        groupPageIndex--;
+        groupDeltaY = 1 - groupBottom;
+      } else {
+        groupDeltaY = Math.max(-groupTop, Math.min(1 - groupBottom, deltaYPct));
+      }
+      if (groupPageIndex !== currentPageIndex) setCurrentPageId(pages[groupPageIndex].pageId);
+    }
 
     // 선택 기준 컴포넌트가 페이지 경계를 넘으면 에디터 화면도 같은 페이지로 이동한다.
-    if (anchorItem && currentPageIndex !== -1 && deltaYPct !== 0) {
+    if (!groupMove && anchorItem && currentPageIndex !== -1 && deltaYPct !== 0) {
       let nextAnchorY = anchorItem.yPct + deltaYPct;
       let nextPageIndex = currentPageIndex;
 
@@ -2055,15 +2097,15 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         const maxX = 1 - o.wPct;
         x = Math.max(0, Math.min(maxX, x));
 
-        let y = o.yPct + deltaYPct;
-        let pageIdx = ovIdx;
+        let y = o.yPct + (groupMove ? groupDeltaY : deltaYPct);
+        let pageIdx = groupMove ? groupPageIndex : ovIdx;
 
-        if (deltaYPct > 0) {
+        if (!groupMove && deltaYPct > 0) {
           while (y + o.hPct > 1 && pageIdx < pages.length - 1) {
             y -= 1;
             pageIdx += 1;
           }
-        } else if (deltaYPct < 0) {
+        } else if (!groupMove && deltaYPct < 0) {
           while (y < 0 && pageIdx > 0) {
             y += 1;
             pageIdx -= 1;
@@ -2258,7 +2300,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
   const autoDetectCircleSlashByNumber = async () => {
     if (!pdfDoc) return;
 
-    const boxes = await detectTextPatternBoxesInPdf(pdfDoc, {
+    const boxes = await detectProcedureNumberBoxes(pdfDoc, {
       patterns: [/^\d+\.\d+$/, /^\d+\.\d+\.\d+$/],
       place: 'left',
       inflatePx: 2,
@@ -2292,7 +2334,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         );
 
         for (const page of targetPages) {
-          const x = Math.max(0, Math.min(1 - b.wPct, b.xPct + 0.05));
+          const x = Math.max(0, Math.min(1 - b.wPct, b.xPct));
           const y = Math.max(0, Math.min(1 - b.hPct, b.yPct));
 
           const exists = next.some(
@@ -2626,16 +2668,50 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
 
       // Copy
       if (hasCtrl && e.key.toLowerCase() === 'c') {
-        clipboardRef.current = inPage
+        const copied = inPage
           .filter(o => selected.includes(o.uid))
           .map(o => ({ ...o }));
+        if (!copied.length) return;
+        clipboardRef.current = copied;
+        const sourcePageNo = pages.find(p => p.pageId === currentPageId)?.constraintPageNo;
+        const sourceRules = constraints?.pages?.find((p: any) => Number(p.constraintPageNo) === Number(sourcePageNo))?.components;
+        clipboardRulesRef.current = sourcePageNo == null ? null : {
+          sourcePageNo,
+          rules: JSON.parse(JSON.stringify(Array.isArray(sourceRules) ? sourceRules : [])),
+          sourceIds: overlays.map(o => String(o.id)),
+        };
+        try {
+          localStorage.setItem(sharedClipboardKey, JSON.stringify({
+            version: 1,
+            items: copied,
+            rules: clipboardRulesRef.current,
+            pageSize: getPageSize(currentPageId ?? undefined),
+          }));
+        } catch (error) {
+          console.warn('[Editor] 창 간 컴포넌트 복사 실패', error);
+        }
         e.preventDefault();
         return;
       }
 
       // Paste
       if (hasCtrl && e.key.toLowerCase() === 'v') {
-        const src = clipboardRef.current || [];
+        let src = clipboardRef.current || [];
+        let copiedRules = clipboardRulesRef.current;
+        let sourceSize: { w: number; h: number } | null = null;
+        try {
+          const raw = localStorage.getItem(sharedClipboardKey);
+          if (raw) {
+            const shared = JSON.parse(raw);
+            if (shared.version === 1 && Array.isArray(shared.items) && shared.items.length) {
+              src = shared.items;
+              copiedRules = shared.rules;
+              sourceSize = shared.pageSize;
+            }
+          }
+        } catch (error) {
+          console.warn('[Editor] 창 간 컴포넌트 읽기 실패', error);
+        }
         if (src.length === 0) return;
         if (!currentPageId) return;
         const pg = pages.find(p => p.pageId === currentPageId);
@@ -2643,10 +2719,11 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         pushUndoSnapshot();
         const offsetPx = 12;
         const PB = getPageSize(currentPageId);
-        setOverlays(prev => {
-          const created: OverlayItem[] = [];
-          src.forEach(s => {
-            const r = toPx(s);
+        const created: OverlayItem[] = [];
+        src.forEach(s => {
+            const r = sourceSize && sourceSize.w > 0 && sourceSize.h > 0
+              ? { x: s.xPct * sourceSize.w, y: s.yPct * sourceSize.h, w: s.wPct * sourceSize.w, h: s.hPct * sourceSize.h }
+              : toPx(s);
             const nx = Math.min(Math.max(0, r.x + offsetPx), PB.w - r.w);
             const ny = Math.min(Math.max(0, r.y + offsetPx), PB.h - r.h);
             created.push({
@@ -2658,10 +2735,21 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
               xPct: nx / PB.w,
               yPct: ny / PB.h,
             });
-          });
-          setSelected(created.map(c => c.uid));
-          return [...prev, ...created];
         });
+        const idMap = Object.fromEntries(src.map((item, index) => [item.id, created[index].id]));
+        setOverlays(prev => [...prev, ...created]);
+        setSelected(created.map(c => c.uid));
+        if (copiedRules) {
+          const entry = props.onPasteComponentRules?.({
+            sourcePageNo: copiedRules.sourcePageNo,
+            targetPageNo: pg.constraintPageNo,
+            idMap,
+            rules: copiedRules.rules,
+            sourceIds: copiedRules.sourceIds ?? [],
+          });
+          const snapshot = undoStack.current[undoStack.current.length - 1];
+          if (entry && snapshot) pasteHistory.current.set(snapshot, entry);
+        }
         e.preventDefault();
         return;
       }
@@ -2767,7 +2855,8 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         return;
       }
 
-      // Ctrl + 방향키 → 아래줄 + 이후 페이지 전체 이동
+    // Ctrl + 방향키 → 아래줄 + 이후 페이지 전체 이동 (배치 틀어짐으로 임시 비활성화)
+    /*
       const coarseStep = 0.02;
       const mediumStep = 0.005;
       const ultraFineStep = 0.001;
@@ -2788,6 +2877,7 @@ export const EditorWorkspace = forwardRef(function EditorWorkspace(
         shiftBelowAndNext(dx, dy);
         e.preventDefault();
       }
+     */
     };
 
     window.addEventListener('keydown', onKey);

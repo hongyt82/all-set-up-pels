@@ -19,6 +19,7 @@ import {
 import { PDF_BOUNDARY } from '../lib/boundaryUtils';
 import type { TemplateDoc } from '../types';
 import { BASE_PAGE_WIDTH } from '../constants/pageSize';
+import { usePdfWheelScroll } from '../hooks/usePdfWheelScroll';
 
 const BASE_W = BASE_PAGE_WIDTH;
 const BASE_H = Math.round((PDF_BOUNDARY.height / PDF_BOUNDARY.width) * BASE_W);
@@ -541,6 +542,10 @@ export function ReplayViewerPage() {
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const centerRef = useRef<HTMLDivElement | null>(null);
+  usePdfWheelScroll(centerRef, direction => {
+    if (direction > 0) wsRef.current?.goNextPage();
+    else wsRef.current?.goPrevPage();
+  });
   const playTimerRef = useRef<number | null>(null);
 
   const [replayPanelWidth, setReplayPanelWidth] = useState(0);
@@ -549,22 +554,15 @@ export function ReplayViewerPage() {
   const replayItemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   const handleLoadedFile = async (file: File, frmOverJson?: string | null) => {
+    const parsed = frmOverJson ? JSON.parse(frmOverJson) : null;
+    const parsedPages = Array.isArray(parsed?.pages) ? parsed.pages : [];
+    const initialPdfPageCount = await getPdfPageCountFromFile(file);
+    const initialBasePages = buildBasePagesFromPdf(initialPdfPageCount, parsedPages);
     setPdfFile(file);
     setCurrentFile(file.name);
     setFileSize(`${(file.size / 1024 / 1024).toFixed(2)} MB`);
     setFileUrl(URL.createObjectURL(file));
-    // wsRef.current?.loadPdfFile(file);
-
-    if (frmOverJson) {
-      const parsed = JSON.parse(frmOverJson);
-      const parsedPages = Array.isArray(parsed.pages) ? parsed.pages : [];
-      const initialPdfPageCount = await getPdfPageCountFromFile(file);
-      const initialBasePages = buildBasePagesFromPdf(
-        initialPdfPageCount,
-        parsedPages
-      );
-      setBasePages(initialBasePages);
-    }
+    setBasePages(initialBasePages);
   };
 
   const recalcScale = useCallback(() => {
@@ -1490,7 +1488,12 @@ export function ReplayViewerPage() {
           onRotate={() => {}}
           onSearch={() => {}}
           onDownload={() => {}}
-          onPickPdf={() => {}}
+          onPickPdf={file => {
+            void handleLoadedFile(file).catch(error => {
+              console.error('[ReplayViewerPage] PDF load failed', error);
+              alert('PDF 파일을 불러오지 못했습니다.');
+            });
+          }}
           onPickJson={async () => {}}
           onPickConstraintJson={() => {}}
           onSaveJsonWithValues={() => {}}
@@ -1499,7 +1502,7 @@ export function ReplayViewerPage() {
           hasQrDialog={false}
           onShowDialog={() => {}}
           onShowQrDialog={() => {}}
-          hideDialogControls={true}
+          // hideDialogControls={true}
           hidePdfSave={true}
           hideValueJsonSave={true}
         />

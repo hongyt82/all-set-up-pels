@@ -22,6 +22,7 @@ import { BASE_PAGE_WIDTH } from '../constants/pageSize';
 import { saveAs } from 'file-saver';
 import axios from 'axios';
 import { useWebSocketRoom } from '../hooks/useWebSocketRoom';
+import { usePdfWheelScroll } from '../hooks/usePdfWheelScroll';
 import { devLog, devWarn } from '../utils/devConsole';
 import { decodeRuleExpressions } from '../utils/ruleHtmlDecode';
 
@@ -110,6 +111,10 @@ export function ViewerPage() {
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const centerRef = useRef<HTMLDivElement | null>(null);
+  usePdfWheelScroll(centerRef, direction => {
+    if (direction > 0) wsRef.current?.goNextPage();
+    else wsRef.current?.goPrevPage();
+  });
 
   // ===== 페이지 스케일 계산 (에디터와 동일) =====
   const recalcScale = useCallback(() => {
@@ -168,38 +173,6 @@ export function ViewerPage() {
   const [activeDialog, setActiveDialog] = useState<ActiveDialog | null>(null);
   const [dialogTag, setDialogTag] = useState<string | null>(null);
   const [selectedDialogIdx, setSelectedDialogIdx] = useState(0);
-  const [formDrawingHtml, setFormDrawingHtml] = useState<string | null>(null);
-  const [formDrawingId, setFormDrawingId] = useState('');
-  const [isFormDrawingLoading, setIsFormDrawingLoading] = useState(false);
-
-  async function showFormDrawing(formId: string) {
-    const normalizedFormId = String(formId ?? '').trim();
-    if (!normalizedFormId || isFormDrawingLoading) return;
-
-    setIsFormDrawingLoading(true);
-    try {
-      // 모바일과 동일하게 Form_Draw_M.do에 서식 ID를 전달하고, 응답 HTML을
-      // 별도 창에서 표시한다.
-      const response = await axios.get('/pels/Form_Draw_M.do', {
-        params: { FRM_ID: normalizedFormId },
-        responseType: 'text',
-        withCredentials: true,
-      });
-      const html = String(response.data ?? '').trim();
-      if (!html) {
-        alert('도면조회 결과가 없습니다.');
-        return;
-      }
-      setFormDrawingId(normalizedFormId);
-      setFormDrawingHtml(html);
-    } catch (error) {
-      console.error('[Viewer][FormDrawing] load failed', error);
-      alert('도면조회 중 오류가 발생했습니다.');
-    } finally {
-      setIsFormDrawingLoading(false);
-    }
-  }
-
   function showDialogGroupInCurrentPage() {
     if (!constraintDoc) return;
 
@@ -448,13 +421,14 @@ export function ViewerPage() {
   //  기존 clientKey 선언 교체
   const clientKey = getOrCreateClientKey();
 
+  const [documentInspector, setDocumentInspector] = useState<{ id: string; name: string } | null>(null);
   const user = useMemo(
     () => ({
-      USER_ID: localStorage.getItem('viewer_USER_ID') || 'WEB_DUMMY',
-      USER_NAME: localStorage.getItem('viewer_USER_NAME') || 'WEB_VIEWER',
+      USER_ID: documentInspector?.id || '',
+      USER_NAME: documentInspector?.name || '',
       DEPT_NM: localStorage.getItem('viewer_DEPT_NM') || 'WEB',
     }),
-    []
+    [documentInspector?.id, documentInspector?.name]
   );
 
   // echo 방지용: 수신으로 페이지 이동했을 때는 다음 1회 송신 스킵
@@ -753,6 +727,7 @@ export function ViewerPage() {
     roomId,
     clientKey,
     user,
+    enabled: Boolean(user.USER_ID),
 
     onRoomState: rs => {
       if (!vPages.length) {
@@ -1034,6 +1009,11 @@ export function ViewerPage() {
       const metaRes = await axios.get('/pels/api/Exam_Json_M', {
         params: { CHCK_SNO },
         withCredentials: true,
+      });
+
+      setDocumentInspector({
+        id: String(metaRes.data?.USER_ID ?? '').trim(),
+        name: String(metaRes.data?.USER_NM ?? '').trim(),
       });
 
       const { PDF_PATH, FRM_OVER_JSON, FRM_CONS_JSON } = metaRes.data;
@@ -1327,15 +1307,19 @@ export function ViewerPage() {
       return;
     }
 
+    if (!documentInspector?.id || !documentInspector.name) {
+      alert('점검자 정보가 없어 저장할 수 없습니다.\nUSER_ID: '+(documentInspector?.id||'(없음)')+'\nUSER_NM: '+(documentInspector?.name||'(없음)'));
+      return
+    }
+
     setIsSaving(true);
     try {
       const form = new URLSearchParams({
         CHCK_SNO,
-        // 현 백엔드는 이 값을 요청 파라미터로 받고 있다. 권한 작업에서 세션값으로 대체해야 한다.
-        USER_ID: user.USER_ID,
-        USER_NM: user.USER_NAME,
-        FRM_OVER_JSON: JSON.stringify(data),
-        FRM_CONS_JSON: JSON.stringify(constraintDoc ?? {}),
+        USER_ID: documentInspector.id,
+        USER_NM: documentInspector.name,
+        WRTE_JSON_DCR: JSON.stringify(data),
+        CMP_JSON_DCR: JSON.stringify(constraintDoc ?? {}),
       });
 
       const response = await axios.post('/pels/Exam_JsonSave_M.do', form, {
@@ -1508,7 +1492,7 @@ export function ViewerPage() {
         참여자: {participants.length}
         {participants.length > 0 && (
           <span className="ml-2 text-slate-400">
-            ({participants.map(u => u.USER_NAME).join(', ')})
+            ({participants.map(u => u.USER_NAME || '(이름 없음)').join(', ')})
           </span>
         )}
       </div>*/}
@@ -1555,7 +1539,6 @@ export function ViewerPage() {
                 onLocalFormChanges={handleLocalFormChanges}
                 constraints={constraintDoc}
                 onQrDetected={showQrCodeInCurrentPage}
-                onRequestFormDrawing={showFormDrawing}
                 onDialogInfoChange={({ hasDialog, hasQrDialog }) => {
                   setHasDialogInPage(hasDialog);
                   setHasQrInPage(hasQrDialog);
@@ -1701,33 +1684,6 @@ export function ViewerPage() {
         </div>
       )}
 
-      {formDrawingHtml && (
-        <div
-          className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/50"
-          onMouseDown={() => setFormDrawingHtml(null)}
-        >
-          <div
-            className="bg-white w-[96vw] h-[92vh] rounded shadow-lg overflow-hidden flex flex-col"
-            onMouseDown={e => e.stopPropagation()}
-          >
-            <div className="p-3 border-b flex justify-between items-center">
-              <div className="font-semibold">도면조회: {formDrawingId}</div>
-              <button
-                className="text-sm px-2"
-                onClick={() => setFormDrawingHtml(null)}
-              >
-                닫기
-              </button>
-            </div>
-            <iframe
-              title={`도면조회 ${formDrawingId}`}
-              srcDoc={formDrawingHtml}
-              className="w-full flex-1 border-0"
-              sandbox="allow-forms allow-modals allow-popups allow-scripts allow-same-origin"
-            />
-          </div>
-        </div>
-      )}
       <div ref={footerRef}>
         <ViewerFooter
           currentFile={currentFile}

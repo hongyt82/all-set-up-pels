@@ -239,7 +239,10 @@ public class PELSExamMobileController {
 		String ATFL_NO = StringUtil.nvl(request.getParameter("ATFL_NO"), "1");
 		String USER_ID = StringUtil.nvl(request.getParameter("USER_ID"), "");
 		String USER_NM = StringUtil.nvl(request.getParameter("USER_NM"), "");
-		String FRM_OVER_JSON = StringUtil.nvl(request.getParameter("FRM_OVER_JSON"), "");
+		String FRM_OVER_JSON = StringUtil.nvl(request.getParameter("WRTE_JSON_DCR"), "");
+		if (FRM_OVER_JSON.isEmpty()) {
+			FRM_OVER_JSON = StringUtil.nvl(request.getParameter("FRM_OVER_JSON"), "");
+		}
 		
 		HashMap<String, Object> paramMap = new HashMap<String, Object>();
 		try {

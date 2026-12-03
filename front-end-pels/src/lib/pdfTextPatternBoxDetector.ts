@@ -237,3 +237,78 @@ export async function detectTextPatternBoxesInPdf(
 
   return out;
 }
+
+/** 절차서의 숫자·괄호·한글·원문자 번호를 페이지 간 계층으로 연결한다. */
+export async function detectProcedureNumberBoxes(
+  pdfDoc: PDFDocumentProxy,
+  options: TextPatternDetectOptions
+): Promise<DetectedBox[]> {
+  const result: DetectedBox[] = [];
+  let numeric = '';
+  let numbered = '';
+  let korean = '';
+  const circles = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+  for (let pageNo = 1; pageNo <= pdfDoc.numPages; pageNo++) {
+    const page = await pdfDoc.getPage(pageNo);
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    const items = content.items.flatMap((item: any) => {
+      const text = String(item.str ?? '').trim();
+      if (!text) return [];
+      const pos = getTextItemBoxInCardCoords(item, viewport, 0, options.baseWidth ?? BASE_PAGE_WIDTH, options.baseHeight ?? BASE_PAGE_HEIGHT);
+      if (pos.xPct > 0.30 || pos.yPct < 0.14 || pos.textH < (options.minTextHeightPx ?? 6)) return [];
+      const fit = getPageFitForViewport(viewport.width, viewport.height, options.baseWidth ?? BASE_PAGE_WIDTH, options.baseHeight ?? BASE_PAGE_HEIGHT);
+      const textWidth = Math.max(pos.wPct, Number(item.width || 0) * viewport.scale * fit.s / fit.BW);
+      return [{ text, ...pos, textWidth }];
+    }).sort((a, b) => a.yPct - b.yPct || a.xPct - b.xPct);
+    const lines: typeof items[] = [];
+    for (const item of items) {
+      let line = lines.find(existing => Math.abs(existing[0].yPct - item.yPct) < LINE_Y_EPSILON_PCT);
+      if (!line) { line = []; lines.push(line); }
+      if (!line.some(other => other.text === item.text && Math.abs(other.xPct - item.xPct) < 0.003)) line.push(item);
+    }
+    for (const line of lines) {
+      line.sort((a, b) => a.xPct - b.xPct);
+      const candidate = line.findIndex((item, index) =>
+        /^\d+(?:\.\d+)+$/.test(item.text) && item.xPct <= 0.15 &&
+        line.slice(0, index).every(previous => previous.textH >= item.textH * 2)
+      );
+      const first = candidate >= 0 ? line[candidate] : line[0];
+      const numberPrefix = /^(\d+\))(?=$|\s|[“"'‘])/.exec(first.text);
+      let token = numberPrefix ? numberPrefix[1] : first.text;
+      const closing = /^[가-힣]$/.test(token)
+        ? line.find(item => item.text === ')' && item.xPct >= first.xPct && item.xPct - first.xPct < 0.04)
+        : undefined;
+      if (closing) token += ')';
+      const dotted = /^\d+(?:\.\d+)+$/.test(token);
+      const number = /^(\d+)\)$/.exec(token);
+      const letter = /^([가나다라마바사아자차카타파하])\)$/.exec(token);
+      const circleIndex = circles.indexOf(token);
+      let title = '';
+      if (dotted && first.xPct <= 0.15) {
+        numeric = token;
+        numbered = '';
+        korean = '';
+        title = token;
+      } else if (number && numeric) {
+        numbered = `${numeric}.${number[1]}`;
+        korean = '';
+        title = numbered;
+      } else if (token === '주)' && (numbered || numeric)) {
+        title = `${numbered || numeric}.주`;
+      } else if (letter && numbered) {
+        korean = `${numbered}.${letter[1]}`;
+        title = korean;
+      } else if (circleIndex >= 0 && korean) {
+        title = `${korean}.${circleIndex + 1}`;
+      }
+      if (!title) continue;
+      const sizeScale = dotted && /^\d+\.\d+$/.test(token) ? 1.25 : 1;
+      const width = Math.max(0.002, first.wPct * sizeScale);
+      const height = Math.max(0.002, first.hPct * sizeScale);
+      const tokenWidth = closing ? closing.xPct + closing.textWidth - first.xPct : numberPrefix && token.length < first.text.length ? first.textWidth * token.length / first.text.length : first.textWidth;
+      result.push({ page: pageNo, xPct: clamp01(first.xPct + tokenWidth / 2 - width / 2), yPct: clamp01(first.yPct + first.hPct / 2 - height / 2), wPct: width, hPct: height, text: title });
+    }
+  }
+  return result;
+}
